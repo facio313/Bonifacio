@@ -1,10 +1,4 @@
-/**
- * Canonical entry point for the separately deployed Blog app.
- *
- * The rows below are presentation-ready placeholders. Once the Blog exposes a
- * public, published-posts API, replace this array at the data boundary instead
- * of connecting the browser bundle directly to the shared database.
- */
+/** Public read routes of the separately deployed Blog app. */
 export const BLOG_HREF = '/blog/' as const
 
 export interface BlogPostPreview {
@@ -13,32 +7,26 @@ export interface BlogPostPreview {
   excerpt: string
   category: string
   publishedAt: string | null
-  readTime: string
+  readingMinutes: number
 }
 
-export const BLOG_POST_PREVIEWS: BlogPostPreview[] = [
-  {
-    slug: 'ai-as-a-flow',
-    category: 'AI · Product',
-    title: 'AI가 기능이 아니라 흐름이 되려면',
-    excerpt: '에이전트 UX를 제품 안에 자연스럽게 들이기 위해 고민한 지점들.',
-    publishedAt: null,
-    readTime: '6 min read',
-  },
-  {
-    slug: 'small-rules-for-lasting-systems',
-    category: 'Engineering',
-    title: '오래 가는 시스템의 작은 규칙',
-    excerpt: '운영과 고도화 사이에서 반복해서 확인한 설계 원칙을 기록합니다.',
-    publishedAt: null,
-    readTime: '5 min read',
-  },
-  {
-    slug: 'finishing-small-tools',
-    category: 'Build log',
-    title: '작은 도구를 끝까지 만드는 법',
-    excerpt: '아이디어를 빠르게 열고, 실제로 닫히는 제품으로 다듬는 과정.',
-    publishedAt: null,
-    readTime: '4 min read',
-  },
-]
+function isPostPreview(value: unknown): value is BlogPostPreview {
+  if (!value || typeof value !== 'object') return false
+  const post = value as Record<string, unknown>
+  return typeof post.slug === 'string' && post.slug.length > 0
+    && post.slug !== '.' && post.slug !== '..' && !/[/\\]/.test(post.slug)
+    && typeof post.title === 'string' && post.title.trim().length > 0
+    && typeof post.excerpt === 'string' && typeof post.category === 'string'
+    && (post.publishedAt === null || (typeof post.publishedAt === 'string' && Number.isFinite(Date.parse(post.publishedAt))))
+    && typeof post.readingMinutes === 'number' && Number.isInteger(post.readingMinutes) && post.readingMinutes > 0
+}
+
+export async function publishedBlogPosts(signal: AbortSignal): Promise<BlogPostPreview[]> {
+  const response = await fetch(`${BLOG_HREF}api/posts?limit=3`, {
+    headers: { Accept: 'application/json' }, credentials: 'omit', redirect: 'error', signal,
+  })
+  if (!response.ok) throw new Error('Blog list unavailable')
+  const data = await response.json()
+  if (!Array.isArray(data?.items) || !data.items.every(isPostPreview)) throw new Error('Invalid Blog list')
+  return data.items.slice(0, 3)
+}

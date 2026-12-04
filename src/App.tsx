@@ -1,28 +1,30 @@
-import { useEffect } from 'react'
 import { DotNav } from './components/Nav'
 import { Profile } from './components/sections/Profile'
 import { About } from './components/sections/About'
 import { Works } from './components/sections/Works'
 import { Blog } from './components/sections/Blog'
 import { Contact } from './components/sections/Contact'
-import { ContentEditorToolbar } from './components/ContentEditor'
+import { ContentEditorProvider, ContentEditorToolbar } from './components/ContentEditor'
+import { useApplicationCatalog } from './components/ApplicationCatalog'
+import { apps } from './apps.config'
 
 export default function App() {
-  // Hide the loading splash shortly after mount.
-  useEffect(() => {
-    const t = setTimeout(() => document.getElementById('splash')?.classList.add('gone'), 600)
-    return () => clearTimeout(t)
-  }, [])
+  const directory = useApplicationCatalog(apps)
+  const role = directory.catalog?.role
+  const editorEligible = role === 'admin' || role === 'chief-admin'
 
   return (
-    <>
+    <ContentEditorProvider eligible={editorEligible}>
+      <a className="skip-to-services" href="#works">서비스 목록으로 바로가기</a>
       <ContentEditorToolbar />
       <DotNav />
-      <Profile />
-      <About />
-      <Works />
-      <Blog />
-      <Contact />
-    </>
+      <main>
+        <Profile directory={directory} />
+        <About />
+        <Works directory={directory} />
+        <Blog />
+        <Contact />
+      </main>
+    </ContentEditorProvider>
   )
 }

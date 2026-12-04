@@ -20,14 +20,22 @@ export async function catalogAuthorize(request, response, { store, identity, fet
     'X-Forwarded-Proto': 'https',
     Cookie: request.headers.cookie ?? '',
   };
-  const upstream = await fetchAuth('http://127.0.0.1:9091/api/authz/auth-request', {
-    headers, redirect: 'manual', signal: AbortSignal.timeout(7000),
-  });
+  let upstream;
+  try {
+    upstream = await fetchAuth('http://127.0.0.1:9091/api/authz/auth-request', {
+      headers, redirect: 'manual', signal: AbortSignal.timeout(7000),
+    });
+    // The authorization contract uses only the status and identity headers.
+    // Release the response even if the subsequent identity or database check fails.
+    await upstream.body?.cancel();
+  } catch {
+    response.writeHead(503, { 'Cache-Control': 'no-store' }).end();
+    return;
+  }
   if (upstream.status !== 200) {
     const status = [401, 403].includes(upstream.status) ? upstream.status : 503;
     const location = `${url.origin}/sso/?rd=${encodeURIComponent(url.href)}`;
     response.writeHead(status, { 'Cache-Control': 'no-store', ...(status === 401 ? { Location: location } : {}) }).end();
-    await upstream.body?.cancel();
     return;
   }
   const trusted = Object.fromEntries(identityHeaders.map((name) => [name, upstream.headers.get(name) ?? '']));
@@ -36,7 +44,6 @@ export async function catalogAuthorize(request, response, { store, identity, fet
     assertAuthorizedUser(await store.read(), actor);
     if (actor.role !== CHIEF_ADMIN_ROLE && !actor.applications.includes(dynamic.id)) {
       response.writeHead(403, { 'Cache-Control': 'no-store' }).end();
-      await upstream.body?.cancel();
       return;
     }
   }
@@ -50,5 +57,4 @@ export async function catalogAuthorize(request, response, { store, identity, fet
       .filter((group) => !group.startsWith('access-') || baselineGroups.has(group)).join(',');
   }
   response.writeHead(200, { 'Cache-Control': 'no-store', ...trusted }).end();
-  await upstream.body?.cancel();
 }

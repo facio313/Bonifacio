@@ -308,12 +308,6 @@ export const Contact = () => {
             defaultValue="Seoul, Republic of Korea"
             as="span"
           />
-          <EditableText
-            contentKey="contact.footer.typeface"
-            label="서체 문구"
-            defaultValue="Set in Pretendard"
-            as="span"
-          />
         </div>
       </Reveal>
 

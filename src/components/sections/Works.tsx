@@ -1,13 +1,13 @@
 /* 02 — WORKS section: showcase project cards + real, openable apps. */
-import { useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import { Reveal, Arrow, useReveal } from '../atoms'
 import { SectionRail, BigNumber } from '../Nav'
 import { CardVisual } from '../CardVisual'
-import { apps } from '../../apps.config'
-import { AddApplication, useApplicationCatalog } from '../ApplicationCatalog'
+import { AddApplication, CatalogFeedback, type ApplicationCatalogState } from '../ApplicationCatalog'
 import type { App, AppStatus } from '../../types/app'
 import { ACCENT } from '../../site'
-import { EditableText, useContentEditMode, useEditableValue } from '../ContentEditor'
+import './works.css'
+import { EditableText, useContentEditMode, useContentOverrides, useEditableValue } from '../ContentEditor'
 
 interface WorkCard {
   id: string
@@ -48,7 +48,7 @@ const buildCards = (apps: App[]): WorkCard[] => {
   const cards: WorkCard[] = []
   if (heroApp) cards.push({ ...fromApp(heroApp, '01'), span: 'hero', kind: 'pilgrimage' })
   otherApps.forEach((app, i) =>
-    cards.push(fromApp(app, String(2 + i).padStart(2, '0'))),
+    cards.push(fromApp(app, String((heroApp ? 2 : 1) + i).padStart(2, '0'))),
   )
   return cards
 }
@@ -62,7 +62,7 @@ const statusBadge = (s: AppStatus) => {
 const tagContentKey = (cardId: string, tag: string) =>
   `works.app.${cardId}.tags.${encodeURIComponent(tag.toLowerCase())}`
 
-const ProjectCard = ({ card, accent }: { card: WorkCard; accent: string }) => {
+const ProjectCard = memo(function ProjectCard({ card, accent }: { card: WorkCard; accent: string }) {
   const [hover, setHover] = useState(false)
   const ref = useReveal()
   const editMode = useContentEditMode()
@@ -73,6 +73,7 @@ const ProjectCard = ({ card, accent }: { card: WorkCard; accent: string }) => {
   const titleKey = `works.app.${card.id}.title`
   const descriptionKey = `works.app.${card.id}.description`
   const editedTitle = useEditableValue(titleKey, card.name)
+  const actionLabel = card.external ? '새 탭에서 열기' : '열기'
   const minH = isHero ? 640 : 400
 
   const cardStyle = {
@@ -89,7 +90,6 @@ const ProjectCard = ({ card, accent }: { card: WorkCard; accent: string }) => {
     boxShadow: hover ? 'var(--shadow-3)' : 'var(--shadow-1)',
     transform: hover ? 'translateY(-4px)' : 'translateY(0)',
     transition: 'transform 0.5s cubic-bezier(0.2,0.7,0.2,1), box-shadow 0.5s cubic-bezier(0.2,0.7,0.2,1)',
-    willChange: 'transform',
     gridColumn: isHero ? 'span 2' : isWide ? 'span 2' : 'auto',
     gridRow: isHero ? 'span 2' : 'auto',
     font: 'inherit',
@@ -322,12 +322,10 @@ const ProjectCard = ({ card, accent }: { card: WorkCard; accent: string }) => {
               <EditableText
                 contentKey={`works.app.${card.id}.actionLabel`}
                 label={`${card.name} 열기 문구`}
-                defaultValue={card.status === 'wip' ? 'Coming soon' : 'Open'}
+                defaultValue={actionLabel}
               />
-            ) : card.status === 'wip' ? (
-              'Coming soon'
             ) : (
-              'Open'
+              actionLabel
             )}
             <span
               style={{
@@ -375,12 +373,35 @@ const ProjectCard = ({ card, accent }: { card: WorkCard; accent: string }) => {
       {inner}
     </a>
   )
-}
+})
 
-export const Works = () => {
-  const accent = ACCENT
-  const { applications, catalog, setCatalog, error } = useApplicationCatalog(apps)
-  const cards = buildCards(applications)
+const cardsPerPage = 12
+
+export const Works = ({ directory }: { directory: ApplicationCatalogState }) => {
+  const { applications, catalog, setCatalog, status } = directory
+  const cards = useMemo(() => buildCards(applications), [applications])
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(cardsPerPage)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const overrides = useContentOverrides()
+  const keywords = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  const matches = keywords.length ? cards.filter((card) => {
+    const fields = [card.id, card.name, card.desc, ...card.stack]
+    if (card.id !== 'wgang') {
+      fields.push(overrides[`works.app.${card.id}.title`], overrides[`works.app.${card.id}.description`])
+      card.stack.forEach((tag) => fields.push(overrides[tagContentKey(card.id, tag)]))
+    }
+    const text = fields.join(' ').toLocaleLowerCase()
+    return keywords.every((word) => text.includes(word))
+  }) : cards
+  const search = (value: string) => {
+    setQuery(value)
+    setLimit(cardsPerPage)
+  }
+  const clearSearch = () => {
+    search('')
+    searchRef.current?.focus()
+  }
 
   return (
     <section id="works" className="section section-tall" data-screen-label="02 Works">
@@ -452,9 +473,11 @@ export const Works = () => {
               lineHeight: 1.8,
             }}
           >
-            {String(cards.length).padStart(2, '0')}{' '}
-            <EditableText contentKey="works.countLabel" label="작업 개수 단위" defaultValue="works" />
-            <br />
+            {(status === 'ready' || status === 'local') && <>
+              {String(cards.length).padStart(2, '0')}{' '}
+              <EditableText contentKey="works.countLabel" label="작업 개수 단위" defaultValue="works" />
+              <br />
+            </>}
             <span style={{ color: 'var(--ink)' }}>
               <EditableText contentKey="works.period" label="Works 기간" defaultValue="2021 — 2026" />
             </span>
@@ -463,9 +486,27 @@ export const Works = () => {
       </div>
 
       {/* Grid */}
-      {catalog && <AddApplication catalog={catalog} onSave={setCatalog} />}
-      {error && <p role="status">추가 앱 목록을 불러오지 못했습니다. 새로고침해 주세요.</p>}
+      <div className="works-tools">
+        {cards.length > 0 && <div role="search" className="works-search">
+          <label htmlFor="service-search">서비스 검색</label>
+          <div className="works-search-input">
+            <input id="service-search" ref={searchRef} type="search" value={query}
+              placeholder="서비스 이름, 설명, 기술" onChange={(event) => search(event.target.value)}
+              aria-controls="service-results" />
+            {query && <button type="button" onClick={clearSearch} aria-label="검색어 지우기">지우기</button>}
+          </div>
+        </div>}
+        {catalog?.canManage && <AddApplication catalog={catalog} onSave={setCatalog} />}
+      </div>
+      <CatalogFeedback directory={directory} announce />
+      {catalog && catalog.accessibleApplicationIds.length === 0 && <p className="works-feedback">
+        현재 계정에 배정된 내부 서비스가 없습니다. <a href="/sso/user/">내 정보 확인</a>
+      </p>}
+      {cards.length > 0 && <p role="status" className="works-search-result">
+        {keywords.length > 0 && (matches.length > 0 ? `검색 결과 ${matches.length}개` : '검색 결과가 없습니다. 다른 검색어를 입력해 주세요.')}
+      </p>}
       <div
+        id="service-results"
         className="cards-grid"
         style={{
           display: 'grid',
@@ -475,10 +516,14 @@ export const Works = () => {
           gap: 20,
         }}
       >
-        {cards.map((card) => (
-          <ProjectCard key={card.id} card={card} accent={accent} />
+        {matches.slice(0, limit).map((card) => (
+          <ProjectCard key={card.id} card={card} accent={ACCENT} />
         ))}
       </div>
+      {matches.length > limit && <button className="works-more" type="button"
+        aria-controls="service-results" onClick={() => setLimit((current) => current + cardsPerPage)}>
+        서비스 {Math.min(cardsPerPage, matches.length - limit)}개 더 보기
+      </button>}
     </section>
   )
 }

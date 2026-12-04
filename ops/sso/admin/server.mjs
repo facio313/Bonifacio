@@ -558,7 +558,7 @@ async function handleUserApi(request, response, url, dependencies) {
         profile,
         revision: current.revision,
         csrfToken,
-        applications: APPLICATIONS.map(({ id, label }) => ({ id, label })),
+        applications: APPLICATIONS.map(({ id, label, href }) => ({ id, label, href: href ?? `/${id}/` })),
         canManageUsers: current.database.users[actor.username].groups.includes(ADMIN_ROLE),
       },
       {
@@ -575,7 +575,8 @@ async function handleUserApi(request, response, url, dependencies) {
       const onlyApp = actor.role !== CHIEF_ADMIN_ROLE && actor.applications.length === 1
         ? APPLICATIONS.find(({ id }) => id === actor.applications[0]) : null;
       sendJson(response, 200, {
-        ...readCatalog(), canManage: actor.username === 'cks',
+        ...readCatalog(), role: actor.role, canManage: actor.username === 'cks',
+        accessibleApplicationIds: actor.applications,
         redirect: onlyApp ? onlyApp.href ?? `/${onlyApp.id}/` : null,
       });
       return;
@@ -595,7 +596,11 @@ async function handleUserApi(request, response, url, dependencies) {
         refreshApplications();
         await dependencies.store.appendAudit({ at: new Date().toISOString(), actor: actor.username, action: 'add_application', phase: 'committed', target: body.id })
           .catch(() => console.error('Catalog post-commit audit warning'));
-        sendJson(response, 201, { ...result, canManage: true });
+        sendJson(response, 201, {
+          ...result, role: actor.role, canManage: true,
+          accessibleApplicationIds: actor.role === CHIEF_ADMIN_ROLE
+            ? APPLICATIONS.map(({ id }) => id) : actor.applications,
+        });
       } finally { await dependencies.store.releaseLock(lock); }
       return;
     }

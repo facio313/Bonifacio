@@ -4,7 +4,7 @@
    Bonifacio — Portfolio
    Ported from the Claude design artifact. Layout/atoms are inline-styled in
    the components; this file holds the global tokens, section scaffolding,
-   navigation chrome, keyframes, and the loading splash.
+   navigation, and keyframes.
    ────────────────────────────────────────────────────────────────────────── */
 
 :root {
@@ -52,7 +52,6 @@ body {
 .section {
   position: relative;
   min-height: min(100vh, 900px);
-  max-height: min(100vh, 900px);
   padding: 64px 120px 56px 120px;
   max-width: 1520px;
   margin: 0 auto;
@@ -79,14 +78,14 @@ body {
   .section.section-tall { padding-top: 64px; padding-bottom: 80px; }
 }
 
-/* A larger Works preview may exceed a short desktop viewport. Let Intro grow
-   and keep its footer in normal flow instead of clipping or overlapping it. */
+/* Keep the utility links and footer clear of Intro content on short screens. */
 @media (min-width: 721px) and (max-height: 820px) {
   #intro.section {
     min-height: 100vh;
     max-height: none;
     justify-content: flex-start;
     overflow: visible;
+    padding-top: 96px;
   }
 
   #intro .intro-scroll {
@@ -160,16 +159,21 @@ body {
   z-index: 30;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 2px;
 }
 .dot-nav a {
+  width: 24px; height: 24px;
+  display: grid; place-items: center; position: relative;
+}
+.dot-nav a::before {
+  content: "";
   width: 6px; height: 6px;
   border-radius: 50%;
   background: var(--line-strong);
   transition: background 0.3s, transform 0.3s, width 0.3s, height 0.3s;
   position: relative;
 }
-.dot-nav a.active {
+.dot-nav a.active::before {
   background: var(--accent);
   transform: scale(1.4);
 }
@@ -180,7 +184,7 @@ body {
 .dot-nav a::after {
   content: attr(data-label);
   position: absolute;
-  right: 18px; top: 50%;
+  right: 26px; top: 50%;
   transform: translateY(-50%);
   font-family: var(--font-mono);
   font-size: 10px;
@@ -194,8 +198,8 @@ body {
 }
 .dot-nav a:hover::after,
 .dot-nav a.active::after { opacity: 1; }
-.dot-nav.on-dark a { background: rgba(255,255,255,0.24); }
-.dot-nav.on-dark a.active { background: var(--accent); }
+.dot-nav.on-dark a::before { background: rgba(255,255,255,0.24); }
+.dot-nav.on-dark a.active::before { background: var(--accent); }
 .dot-nav.on-dark a::after { color: var(--bg); }
 .dot-nav.on-dark a:focus-visible { outline-color: var(--bg); }
 
@@ -637,27 +641,48 @@ body::before {
   100% { background-position: 200% 0; }
 }
 
-/* Loading splash */
-.splash {
-  position: fixed; inset: 0; background: var(--bg);
-  display: flex; align-items: center; justify-content: center;
-  z-index: 50; transition: opacity 0.6s ease, visibility 0.6s ease;
+/* Direct links on the first screen share the Works catalog. */
+.skip-to-services {
+  position: fixed;
+  top: 8px;
+  left: 12px;
+  z-index: 45;
+  padding: 10px 16px;
+  background: var(--ink);
+  color: var(--bg);
+  border-radius: 4px;
+  transform: translateY(calc(-100% - 10px));
 }
-.splash.gone { opacity: 0; visibility: hidden; }
-.splash .mark {
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: 32px;
-  color: var(--ink);
-  letter-spacing: -0.04em;
-  position: relative;
+.skip-to-services:focus { transform: none; }
+.service-shortcuts { margin-bottom: clamp(24px, 4vh, 40px); max-width: 760px; }
+.service-shortcuts-heading {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-bottom: 12px; color: var(--ink-2); font-size: 13px;
 }
-.splash .mark::after {
-  content: "";
-  position: absolute; right: -14px; bottom: 14px;
-  width: 8px; height: 8px; border-radius: 50%;
-  background: var(--accent);
-  animation: pulseDot 1.6s ease-out infinite;
+.service-shortcuts-heading > a { display: inline-flex; align-items: center; gap: 5px; padding: 4px; }
+.service-shortcuts ul {
+  display: flex; flex-wrap: wrap; gap: 8px;
+  margin: 0; padding: 0; list-style: none;
+}
+.service-shortcuts li { max-width: 100%; }
+.service-shortcuts li > :is(a, span) {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 14px; min-height: 40px; border: 1px solid var(--line-strong);
+  border-radius: 10px; background: var(--surface); font-size: 14px;
+  color: var(--ink); text-decoration: none; overflow-wrap: anywhere;
+}
+.service-shortcuts li a:hover, .service-shortcuts li a:focus-visible { border-color: var(--accent); }
+.service-shortcuts svg { flex-shrink: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+  }
+  .reveal { opacity: 1; transform: none; }
 }
 /* Server-persisted application catalog */
 .application-catalog { margin-bottom: 24px; }

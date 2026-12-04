@@ -16,7 +16,7 @@ import {
 import { basename, dirname, join } from 'node:path';
 
 import YAML from 'yaml';
-import { catalogApplications } from './catalog.mjs';
+import { catalogApplications, readCatalog } from './catalog.mjs';
 
 const USERNAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const GROUP = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -95,23 +95,26 @@ export const ROLE_NAMES = ROLE_CONTRACT.roles;
 export const ADMIN_ROLE = ROLE_CONTRACT.administratorRole;
 export const CHIEF_ADMIN_ROLE = ROLE_CONTRACT.globalAdministratorRole;
 export const CONTRACT_MARKER_GROUP = ROLE_CONTRACT.markerGroup;
-export const APPLICATIONS = [...ROLE_CONTRACT.applications, ...catalogApplications()];
 const ALLOWED_ROLES = new Set(ROLE_NAMES);
-const APPLICATION_BY_ID = new Map(
-  APPLICATIONS.map((application) => [application.id, application]),
-);
-const APPLICATION_BY_GROUP = new Map(
-  APPLICATIONS.map((application) => [application.group, application]),
-);
-export function refreshApplications() {
-  APPLICATIONS.splice(0, APPLICATIONS.length, ...ROLE_CONTRACT.applications, ...catalogApplications());
-  APPLICATION_BY_ID.clear();
-  APPLICATION_BY_GROUP.clear();
-  for (const application of APPLICATIONS) {
-    APPLICATION_BY_ID.set(application.id, application);
-    APPLICATION_BY_GROUP.set(application.group, application);
+export let APPLICATIONS;
+let applicationIndex;
+export function refreshApplications(catalog = readCatalog()) {
+  if (applicationIndex?.revision !== catalog.revision) {
+    APPLICATIONS = Object.freeze([
+      ...ROLE_CONTRACT.applications,
+      ...catalogApplications(catalog).map((app) => Object.freeze(app)),
+    ]);
+    applicationIndex = {
+      revision: catalog.revision,
+      applications: APPLICATIONS,
+      byId: new Map(APPLICATIONS.map((app) => [app.id, app])),
+      byGroup: new Map(APPLICATIONS.map((app) => [app.group, app])),
+    };
   }
+  return applicationIndex;
 }
+refreshApplications();
+
 const LEGACY_ROLE_GROUPS = Object.freeze([
   Object.freeze(['user']),
   Object.freeze(['user', 'developer']),
@@ -233,8 +236,8 @@ export function normalizeApplications(
     code = 'invalid_applications',
     message = '앱 접근 권한 구성이 올바르지 않습니다.',
   } = {},
+  index = refreshApplications(),
 ) {
-  refreshApplications();
   const fail = () => {
     throw new AdminError(status, code, message);
   };
@@ -248,12 +251,12 @@ export function normalizeApplications(
     if (
       typeof item !== 'string'
       || item !== item.trim().toLowerCase()
-      || !APPLICATION_BY_ID.has(item)
+      || !index.byId.has(item)
       || selected.has(item)
     ) fail();
     selected.add(item);
   }
-  const applications = APPLICATIONS
+  const applications = index.applications
     .map((application) => application.id)
     .filter((id) => selected.has(id));
   if (
@@ -263,13 +266,13 @@ export function normalizeApplications(
   return applications;
 }
 
-export function groupsForAssignment(roleValue, applicationValues) {
+export function groupsForAssignment(roleValue, applicationValues, index = refreshApplications()) {
   const role = normalizeRole(roleValue);
-  const applications = normalizeApplications(applicationValues, role);
+  const applications = normalizeApplications(applicationValues, role, undefined, index);
   return [
     ...ROLE_NAMES.slice(0, ROLE_NAMES.indexOf(role) + 1),
     CONTRACT_MARKER_GROUP,
-    ...applications.map((id) => APPLICATION_BY_ID.get(id).group),
+    ...applications.map((id) => index.byId.get(id).group),
   ];
 }
 
@@ -280,8 +283,8 @@ export function normalizeGroups(
     code = 'invalid_groups',
     message = '중앙 역할 및 앱 접근 권한 구성이 올바르지 않습니다.',
   } = {},
+  index = refreshApplications(),
 ) {
-  refreshApplications();
   const fail = () => {
     throw new AdminError(status, code, message);
   };
@@ -296,7 +299,7 @@ export function normalizeGroups(
       || (
         !ALLOWED_ROLES.has(item)
         && item !== CONTRACT_MARKER_GROUP
-        && !APPLICATION_BY_GROUP.has(item)
+        && !index.byGroup.has(item)
       )
     ) fail();
     seen.add(item);
@@ -305,11 +308,11 @@ export function normalizeGroups(
   if (roleGroups.length === 0) fail();
   const role = roleGroups[roleGroups.length - 1];
   const applicationIds = value
-    .filter((group) => APPLICATION_BY_GROUP.has(group))
-    .map((group) => APPLICATION_BY_GROUP.get(group).id);
+    .filter((group) => index.byGroup.has(group))
+    .map((group) => index.byGroup.get(group).id);
   let expected;
   try {
-    expected = groupsForAssignment(role, applicationIds);
+    expected = groupsForAssignment(role, applicationIds, index);
   } catch {
     fail();
   }
@@ -320,16 +323,16 @@ export function normalizeGroups(
   return value;
 }
 
-export function assignmentFromGroups(value, options = {}) {
-  const groups = normalizeGroups(value, options);
+export function assignmentFromGroups(value, options = {}, index = refreshApplications()) {
+  const groups = normalizeGroups(value, options, index);
   const role = [...groups].reverse().find((group) => ALLOWED_ROLES.has(group));
   const applications = groups
-    .filter((group) => APPLICATION_BY_GROUP.has(group))
-    .map((group) => APPLICATION_BY_GROUP.get(group).id);
+    .filter((group) => index.byGroup.has(group))
+    .map((group) => index.byGroup.get(group).id);
   return { role, applications, groups: [...groups] };
 }
 
-function legacyAssignment(value) {
+function legacyAssignment(value, index) {
   if (!Array.isArray(value)) return null;
   const legacyIndex = LEGACY_ROLE_GROUPS.findIndex((candidate) => (
     candidate.length === value.length
@@ -337,38 +340,38 @@ function legacyAssignment(value) {
   ));
   if (legacyIndex < 0) return null;
   if (legacyIndex === 2) {
-    const groups = groupsForAssignment(CHIEF_ADMIN_ROLE, []);
+    const groups = groupsForAssignment(CHIEF_ADMIN_ROLE, [], index);
     return { role: CHIEF_ADMIN_ROLE, applications: [], groups, wireGroups: [...value] };
   }
   const applications = ROLE_CONTRACT.applications
     .map((application) => application.id)
     .filter((id) => legacyIndex === 1 || id !== 'monitor');
-  const groups = groupsForAssignment('user', applications);
+  const groups = groupsForAssignment('user', applications, index);
   return { role: 'user', applications, groups, wireGroups: [...value] };
 }
 
-export function assignmentFromWireGroups(value, options = {}) {
+export function assignmentFromWireGroups(value, options = {}, index = refreshApplications()) {
   try {
-    const assignment = assignmentFromGroups(value, options);
+    const assignment = assignmentFromGroups(value, options, index);
     return { ...assignment, wireGroups: [...assignment.groups], legacy: false };
   } catch (canonicalError) {
-    const legacy = legacyAssignment(value);
+    const legacy = legacyAssignment(value, index);
     if (legacy) return { ...legacy, legacy: true };
     throw canonicalError;
   }
 }
 
-export function normalizeStoredGroups(value, options = {}) {
+export function normalizeStoredGroups(value, options = {}, index = refreshApplications()) {
   try {
-    return normalizeGroups(value, options);
+    return normalizeGroups(value, options, index);
   } catch (canonicalError) {
-    const legacy = legacyAssignment(value);
+    const legacy = legacyAssignment(value, index);
     if (legacy) return legacy.groups;
     throw canonicalError;
   }
 }
 
-function normalizeRecord(username, value) {
+function normalizeRecord(username, value, index) {
   if (!plainObject(value)) {
     throw new AdminError(500, 'invalid_database', `${username} 사용자 레코드가 올바르지 않습니다.`);
   }
@@ -388,11 +391,11 @@ function normalizeRecord(username, value) {
       status: 500,
       code: 'invalid_database',
       message: `${username} 사용자의 중앙 역할 및 앱 접근 권한 구성이 올바르지 않습니다.`,
-    }),
+    }, index),
   };
 }
 
-export function parseUserDatabase(source) {
+export function parseUserDatabase(source, index = refreshApplications()) {
   let document;
   try {
     document = YAML.parseDocument(source, { maxAliasCount: 0, uniqueKeys: true });
@@ -418,7 +421,7 @@ export function parseUserDatabase(source) {
     if (username !== rawUsername) {
       throw new AdminError(500, 'invalid_database', '정규화되지 않은 사용자 아이디가 있습니다.');
     }
-    users[username] = normalizeRecord(username, record);
+    users[username] = normalizeRecord(username, record, index);
     if (emails.has(users[username].email)) {
       throw new AdminError(500, 'invalid_database', '중복된 사용자 이메일이 있습니다.');
     }
@@ -436,35 +439,37 @@ export function parseUserDatabase(source) {
 }
 
 export function serializeUserDatabase(database) {
+  const index = refreshApplications();
   const users = {};
   for (const username of Object.keys(database.users).sort()) {
-    users[username] = normalizeRecord(username, database.users[username]);
+    users[username] = normalizeRecord(username, database.users[username], index);
   }
   const source = `---\n${YAML.stringify({ users }, { indent: 2, lineWidth: 0 })}`;
-  parseUserDatabase(source);
+  parseUserDatabase(source, index);
   return source;
 }
 
-export function publicUser(database, username) {
+export function publicUser(database, username, index = refreshApplications()) {
   const record = database.users[username];
   if (!record) return undefined;
-  const assignment = assignmentFromGroups(record.groups);
+  const assignment = assignmentFromGroups(record.groups, undefined, index);
   return {
     username,
     displayName: record.displayname,
     email: record.email,
     role: assignment.role,
     applications: assignment.role === CHIEF_ADMIN_ROLE
-      ? APPLICATIONS.map((application) => application.id)
+      ? index.applications.map((application) => application.id)
       : assignment.applications,
     disabled: record.disabled,
   };
 }
 
 export function publicUsers(database) {
+  const index = refreshApplications();
   return Object.keys(database.users)
     .sort((left, right) => left.localeCompare(right))
-    .map((username) => publicUser(database, username));
+    .map((username) => publicUser(database, username, index));
 }
 
 export function assertAdminMutationAllowed(database, actor, target, nextRecord) {
@@ -578,6 +583,8 @@ function hashSource(source) {
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 export class UserStore {
+  #lastRead;
+
   constructor(
     path,
     { backupLimit = 50, lockWaitMs = 3000, staleLockMs = 300000, minimumWriteIntervalMs = 1100 } = {},
@@ -621,12 +628,23 @@ export class UserStore {
   }
 
   async read() {
-    return parseUserDatabase(await this.readSource());
+    return (await this.readVersioned()).database;
   }
 
   async readVersioned() {
     const source = await this.readSource();
-    return { database: parseUserDatabase(source), revision: hashSource(source) };
+    const revision = hashSource(source);
+    const index = refreshApplications();
+    // Recheck file safety, contents and the grant catalog on every read. Only
+    // parsing is shared. Callers receive independent mutable records as before.
+    if (this.#lastRead?.revision !== revision || this.#lastRead.catalogRevision !== index.revision) {
+      this.#lastRead = {
+        revision,
+        catalogRevision: index.revision,
+        database: parseUserDatabase(source, index),
+      };
+    }
+    return { revision, database: structuredClone(this.#lastRead.database) };
   }
 
   async acquireLock() {

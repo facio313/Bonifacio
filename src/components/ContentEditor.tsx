@@ -107,18 +107,30 @@ const useContentEditor = () => {
 }
 
 export interface ContentEditorProviderProps {
+  eligible: boolean
   children: ReactNode
 }
 
-export function ContentEditorProvider({ children }: ContentEditorProviderProps) {
-  const [editorAuthorized, setEditorAuthorized] = useState(false)
+export function ContentEditorProvider({ children, eligible }: ContentEditorProviderProps) {
+  const [verified, setEditorAuthorized] = useState(false)
   const [storageKey, setStorageKey] = useState<string | null>(null)
   const [overrides, setOverrides] = useState<ContentOverrides>(emptyOverrides)
   const [storageAvailable, setStorageAvailable] = useState(false)
   const [editMode, setEditMode] = useState(false)
   const [activeField, setActiveField] = useState<ActiveField | null>(null)
 
+  const editorAuthorized = eligible && verified
+
   useEffect(() => {
+    if (!eligible) {
+      setEditorAuthorized(false)
+      setStorageKey(null)
+      setEditMode(false)
+      setActiveField(null)
+      setOverrides(emptyOverrides())
+      setStorageAvailable(false)
+      return
+    }
     if (typeof window === 'undefined') return undefined
     const controller = new AbortController()
 
@@ -141,6 +153,7 @@ export function ContentEditorProvider({ children }: ContentEditorProviderProps) 
           || typeof payload.subject !== 'string'
           || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(payload.subject)
         ) throw new Error('content editor authorization denied')
+        if (controller.signal.aborted) return
         const verifiedStorageKey = `${CONTENT_STORAGE_PREFIX}.${payload.subject}`
         const initialContent = readInitialContent(verifiedStorageKey)
         setOverrides(initialContent.overrides)
@@ -160,7 +173,7 @@ export function ContentEditorProvider({ children }: ContentEditorProviderProps) 
 
     void authorize()
     return () => controller.abort()
-  }, [])
+  }, [eligible])
 
   useEffect(() => {
     if (!editorAuthorized || !storageKey || typeof window === 'undefined') return undefined
@@ -255,9 +268,9 @@ export function ContentEditorProvider({ children }: ContentEditorProviderProps) 
   const contextValue = useMemo<ContentEditorContextValue>(
     () => ({
       editorAuthorized,
-      editMode,
-      overrides,
-      changedCount: Object.keys(overrides).length,
+      editMode: editorAuthorized && editMode,
+      overrides: editorAuthorized ? overrides : emptyOverrides(),
+      changedCount: editorAuthorized ? Object.keys(overrides).length : 0,
       storageAvailable,
       toggleEditMode,
       openEditor,
@@ -452,6 +465,10 @@ export function ContentEditorToolbar() {
       </div>
     </aside>
   )
+}
+
+export function useContentOverrides(): Readonly<ContentOverrides> {
+  return useContentEditor().overrides
 }
 
 export function useEditableValue(contentKey: string, defaultValue: string): string {

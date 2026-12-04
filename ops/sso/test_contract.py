@@ -334,8 +334,8 @@ class PortfolioSsoContractTests(unittest.TestCase):
             encoding="utf-8"
         )
 
-        self.assertIn("window.fetch('/sso/user/api/session'", profile)
-        self.assertIn("accountNavigationFromSession(payload)", profile)
+        self.assertNotIn("/sso/user/api/session", profile)
+        self.assertIn("accountNavigationForRole(directory.catalog?.role)", profile)
         self.assertIn("href={accountNavigation.href}", profile)
         self.assertIn("aria-label={accountNavigation.ariaLabel}", profile)
         self.assertIn("{accountNavigation.label}", profile)

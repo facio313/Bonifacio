@@ -1,12 +1,12 @@
-import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFile, open } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { extname, join, normalize } from 'node:path';
+import { extname, join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { manifestName, representationDirectory } from './landing-assets.mjs';
 import { landingRedirect } from './landing-redirect.mjs';
 
-const root = '/app/dist';
-const port = Number.parseInt(process.env.PORT ?? '80', 10);
 const types = {
   '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
@@ -16,49 +16,120 @@ const types = {
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
 };
 
-const server = createServer(async (request, response) => {
-  try {
-    const url = new URL(request.url ?? '/', 'http://localhost');
-    const redirect = landingRedirect(
-      request.method,
-      url.pathname,
-      request.headers['remote-groups'],
-    );
-    if (redirect) {
-      response.writeHead(302, {
-        'Cache-Control': 'no-store',
-        'Content-Length': '0',
-        Location: redirect,
-        'Referrer-Policy': 'same-origin',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      response.end();
+const missingPage = Buffer.from(`<!doctype html><html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>페이지를 찾을 수 없습니다 · Bonifacio</title><main>
+<h1>페이지를 찾을 수 없습니다</h1>
+<p>주소를 확인하거나 내 정보에서 이용할 수 있는 서비스를 찾아보세요.</p>
+<a href="/sso/user/">내 정보</a> · <a href="/#works">서비스 목록</a>
+</main></html>`);
+
+function selectEncoding(header, entry) {
+  const weights = new Map();
+  for (const part of (header ?? '').toLowerCase().split(',')) {
+    const match = /^\s*(br|gzip|identity|\*)\s*(?:;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?\s*$/.exec(part);
+    if (match) weights.set(match[1], Number(match[2] ?? 1));
+  }
+  // An implicit identity is acceptable as a fallback. An explicit identity
+  // preference competes by weight alongside supported compressed variants.
+  let best = null;
+  let bestWeight = 0;
+  for (const coding of ['br', 'gzip', 'identity']) {
+    if (!Object.hasOwn(entry, coding)) continue;
+    const weight = weights.get(coding) ?? (coding === 'identity' ? 0 : weights.get('*') ?? 0);
+    if (weight > bestWeight) {
+      best = coding;
+      bestWeight = weight;
+    }
+  }
+  if (best) return best;
+  return (weights.get('identity') ?? weights.get('*')) === 0 ? null : 'identity';
+}
+
+export async function createLandingServer(root) {
+  const manifest = JSON.parse(await readFile(join(root, representationDirectory, manifestName), 'utf8'));
+  const server = createServer(async (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.writeHead(405, { Allow: 'GET, HEAD' }).end();
       return;
     }
-    const clean = normalize(decodeURIComponent(url.pathname)).replace(/^([.][.][/\\])+/, '');
-    let path = join(root, clean);
-    if (!path.startsWith(`${root}/`) && path !== root) throw new Error('invalid path');
-    try {
-      const metadata = await stat(path);
-      if (metadata.isDirectory()) path = join(path, 'index.html');
-    } catch {
-      path = join(root, 'index.html');
-    }
-    const extension = extname(path);
-    response.writeHead(200, {
-      'Cache-Control': path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
-      'Content-Type': types[extension] ?? 'application/octet-stream',
-      'X-Content-Type-Options': 'nosniff',
-    });
-    createReadStream(path).pipe(response);
-  } catch {
-    response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    response.end('Not found');
-  }
-});
 
-server.requestTimeout = 15000;
-server.headersTimeout = 10000;
-server.listen(port, '0.0.0.0');
+    let pathname;
+    try {
+      pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
+    } catch {
+      response.writeHead(400).end();
+      return;
+    }
+    const redirect = landingRedirect(request.method, pathname, request.headers['remote-groups']);
+    if (redirect) {
+      response.writeHead(302, {
+        'Content-Length': '0', Location: redirect, 'Referrer-Policy': 'same-origin',
+      }).end();
+      return;
+    }
+
+    const name = pathname === '/' ? '/index.html' : pathname;
+    if (!Object.hasOwn(manifest, name)) {
+      if (!name.startsWith('/assets/') && request.headers.accept?.includes('text/html')) {
+        response.writeHead(404, { 'Content-Type': types['.html'], 'Content-Length': missingPage.length });
+        response.end(request.method === 'HEAD' ? undefined : missingPage);
+      } else {
+        response.writeHead(404).end();
+      }
+      return;
+    }
+    const entry = manifest[name];
+    response.setHeader('Vary', 'Accept-Encoding');
+    const encoding = selectEncoding(request.headers['accept-encoding'], entry);
+    if (!encoding) {
+      response.writeHead(406).end();
+      return;
+    }
+
+    const cache = /^\/assets\/.+-[\w-]{8,}\.[\w.]+$/.test(name)
+      ? 'private, max-age=31536000, immutable' : 'private, no-cache';
+    const headers = { 'Cache-Control': cache, ETag: entry.etag };
+    const validators = (request.headers['if-none-match'] ?? '').split(',');
+    if (validators.some((value) => value.trim() === '*' || value.trim().replace(/^W\//, '') === entry.etag.slice(2))) {
+      response.writeHead(304, headers).end();
+      return;
+    }
+    headers['Content-Type'] = types[extname(name)] ?? 'application/octet-stream';
+    headers['Content-Length'] = entry[encoding];
+    if (encoding !== 'identity') headers['Content-Encoding'] = encoding;
+    if (request.method === 'HEAD') {
+      response.writeHead(200, headers).end();
+      return;
+    }
+
+    const path = encoding === 'identity' ? join(root, name) : join(root, representationDirectory, name + '.' + encoding);
+    try {
+      // Open before sending 200 so a broken image doesn't return a partial success.
+      const file = await open(path);
+      response.writeHead(200, headers);
+      await pipeline(file.createReadStream(), response);
+    } catch (error) {
+      if (!response.headersSent && !response.destroyed) {
+        console.error('Could not serve landing build artifact', name, error.code);
+        response.writeHead(500).end();
+      } else {
+        response.destroy();
+      }
+    }
+  });
+  server.requestTimeout = 15000;
+  server.headersTimeout = 10000;
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const root = fileURLToPath(new URL('../../../dist/', import.meta.url));
+  const server = await createLandingServer(root);
+  server.listen(Number.parseInt(process.env.PORT ?? '80', 10), process.env.LANDING_HOST ?? '0.0.0.0');
+}

@@ -25,42 +25,35 @@ export const DotNav = () => {
   const [active, setActive] = useState('intro')
 
   useEffect(() => {
-    const handler = () => {
-      const mid = window.innerHeight / 2
-      let current = SECTIONS[0].id
-      for (const s of SECTIONS) {
-        const el = document.getElementById(s.id)
-        if (!el) continue
-        const r = el.getBoundingClientRect()
-        if (r.top <= mid && r.bottom > mid) {
-          current = s.id
-          break
-        }
-      }
-      setActive(current)
+    const sections = SECTIONS.map(({ id }) => document.getElementById(id)).filter((el) => el !== null)
+    let observer: IntersectionObserver
+    const observeCenter = () => {
+      observer?.disconnect()
+      const middle = Math.floor(window.innerHeight / 2)
+      observer = new IntersectionObserver((entries) => {
+        const section = entries.find((entry) => entry.isIntersecting)
+        if (section) setActive(section.target.id)
+      }, { rootMargin: `-${middle}px 0px -${Math.max(0, window.innerHeight - middle - 1)}px 0px` })
+      sections.forEach((el) => observer.observe(el))
     }
-    handler()
-    window.addEventListener('scroll', handler, { passive: true })
-    window.addEventListener('resize', handler)
+    observeCenter()
+    window.addEventListener('resize', observeCenter)
     return () => {
-      window.removeEventListener('scroll', handler)
-      window.removeEventListener('resize', handler)
+      observer.disconnect()
+      window.removeEventListener('resize', observeCenter)
     }
   }, [])
 
   return (
-    <nav className={`dot-nav ${active === 'contact' ? 'on-dark' : ''}`} aria-label="Section navigation">
+    <nav className={`dot-nav ${active === 'contact' ? 'on-dark' : ''}`} aria-label="페이지 내 이동">
       {SECTIONS.map((s) => (
         <a
           key={s.id}
           href={`#${s.id}`}
+          aria-label={s.label}
           data-label={s.label}
           className={active === s.id ? 'active' : ''}
           aria-current={active === s.id ? 'true' : undefined}
-          onClick={(e) => {
-            e.preventDefault()
-            document.getElementById(s.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-          }}
         />
       ))}
     </nav>

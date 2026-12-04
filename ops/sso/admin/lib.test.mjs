@@ -871,7 +871,7 @@ test('self-service API exposes one exact profile and changes only that account p
     assert.equal(session.applications.length, APPLICATIONS.length);
     assert.equal(
       session.applications.every((application) => (
-        Object.keys(application).sort().join(',') === 'id,label'
+        Object.keys(application).sort().join(',') === 'href,id,label'
       )),
       true,
     );

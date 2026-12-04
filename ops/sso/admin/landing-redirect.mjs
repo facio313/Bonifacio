@@ -1,30 +1,24 @@
 import {
-  APPLICATIONS,
   CHIEF_ADMIN_ROLE,
-  assignmentFromWireGroups,
+  ROLE_CONTRACT,
+  groupsForAssignment,
+  refreshApplications,
 } from './lib.mjs';
 
-const APPLICATION_PATHS = new Map(
-  APPLICATIONS.map(({ id }) => [id, `/${id}/`]),
-);
+// Precompute the complete accepted single-grant assertions. The landing has
+// no account volume; the verified catalog API resolves all runtime app URLs.
+const destinations = new Map();
+const index = refreshApplications();
+for (const role of ROLE_CONTRACT.roles) {
+  if (role === CHIEF_ADMIN_ROLE) continue;
+  for (const { id } of ROLE_CONTRACT.applications) {
+    const groups = groupsForAssignment(role, [id], index).join(ROLE_CONTRACT.separator);
+    destinations.set(groups, `/${id}/`);
+  }
+}
 
 export function singleApplicationRedirect(rawGroups) {
-  if (typeof rawGroups !== 'string' || rawGroups.length === 0) return null;
-
-  let assignment;
-  try {
-    assignment = assignmentFromWireGroups(rawGroups.split(','));
-  } catch {
-    return null;
-  }
-
-  if (
-    assignment.role === CHIEF_ADMIN_ROLE
-    || assignment.applications.length !== 1
-  ) {
-    return null;
-  }
-  return APPLICATION_PATHS.get(assignment.applications[0]) ?? null;
+  return destinations.get(rawGroups) ?? null;
 }
 
 export function landingRedirect(method, pathname, rawGroups) {

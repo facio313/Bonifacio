@@ -92,6 +92,16 @@ export const apps: App[] = [
     icon: '⚛️',
   },
   {
+    id: 'monitor',
+    title: 'Monitor',
+    description: '서버 상태를 확인하는 모니터링 대시보드.',
+    href: '/monitor/',
+    status: 'live',
+    tags: ['서버', '모니터링'],
+    color: '#396b68',
+    icon: '▦',
+  },
+  {
     id: 'wgang',
     title: 'Wgang',
     description: '별도 서비스로 운영 중인 Wgang 웹 애플리케이션.',

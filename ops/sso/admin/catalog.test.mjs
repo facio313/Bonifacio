@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm, stat } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, readdir, writeFile, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -52,6 +52,8 @@ test('catalog persists applications, enforces cks ownership, and authorizes actu
       const initial = await (await fetch(endpoint, { headers: headersFor('cks') })).json();
       assert.equal(initial.canManage, true);
       assert.equal(initial.entries[0].id, 'pongdang');
+      assert.equal(initial.role, 'chief-admin');
+      assert.ok(initial.accessibleApplicationIds.includes('monitor'));
       const entry = { id: 'sample', title: '새 앱', href: '/different-url/', description: '설명' };
       async function post(name, revision = initial.revision) {
         const session = await fetch(`${base}/sso/user/api/session`, { headers: headersFor(name) });
@@ -66,6 +68,8 @@ test('catalog persists applications, enforces cks ownership, and authorizes actu
       assert.equal(response.status, 201);
       const result = await response.json();
       assert.deepEqual(readCatalog().entries.at(-1), entry);
+      assert.equal(result.role, 'chief-admin');
+      assert.ok(result.accessibleApplicationIds.includes('sample'));
       assert.equal((await stat(process.env.APPLICATION_CATALOG_PATH)).mode & 0o777, 0o600);
       assert.equal((await post('cks')).status, 409);
       assert.equal((await post('cks', result.revision)).status, 409);
@@ -77,6 +81,26 @@ test('catalog persists applications, enforces cks ownership, and authorizes actu
       assert.ok(session.authorization.applications.some(({ id }) => id === 'sample'));
       await saveCatalogEntry({ id: 'external', title: 'External', href: 'https://example.com/', description: '' }, result.revision);
       assert.throws(() => groupsForAssignment('user', ['external']));
+    });
+    await t.test('directory distinguishes verified grants, implicit chief access and external links', async () => {
+      const directoryFor = async (name) => (await fetch(endpoint, { headers: headersFor(name) })).json();
+      const member = await directoryFor('member');
+      assert.equal(member.role, 'user');
+      assert.equal(member.canManage, false);
+      assert.deepEqual(member.accessibleApplicationIds, ['react', 'pongdang']);
+      assert.equal(member.redirect, null);
+      assert.ok(member.entries.some(({ id }) => id === 'external'));
+      assert.deepEqual((await directoryFor('denied')).accessibleApplicationIds, []);
+      const chief = await directoryFor('other');
+      assert.ok(chief.accessibleApplicationIds.includes('sample'));
+      assert.ok(!chief.accessibleApplicationIds.includes('external'));
+      assert.equal(chief.canManage, false);
+    });
+    await t.test('self-service links use the configured internal destination for each grant', async () => {
+      const session = await (await fetch(`${base}/sso/user/api/session`, { headers: headersFor('cks') })).json();
+      assert.equal(session.applications.find(({ id }) => id === 'sample').href, '/different-url/');
+      assert.equal(session.applications.find(({ id }) => id === 'react').href, '/react/');
+      assert.ok(!session.applications.some(({ id }) => id === 'external'));
     });
     await t.test('authorization checks active database grants and projects old product headers', async () => {
       async function authorize(name, url, status = 200, groups) {
@@ -115,9 +139,80 @@ test('catalog persists applications, enforces cks ownership, and authorizes actu
       await writeFile(path, serializeUserDatabase(database), { mode: 0o600 });
       await assert.rejects(authorize('member', '/pongdang/'));
     });
+    await t.test('read snapshots track database contents, file permissions and the current grant catalog', async () => {
+      database.users.member.groups.push('access-sample');
+      const source = serializeUserDatabase(database);
+      await writeFile(path, source);
+      const snapshot = await store.readVersioned();
+      snapshot.database.users.member.groups.pop();
+      assert.deepEqual((await store.read()).users.member.groups, database.users.member.groups);
+
+      await chmod(path, 0o644);
+      await assert.rejects(store.read(), { code: 'unsafe_database' });
+      await chmod(path, 0o600);
+      await writeFile(path, 'users: []');
+      await assert.rejects(store.read(), { code: 'invalid_database' });
+      await writeFile(path, source);
+
+      const catalogSource = JSON.stringify(readCatalog().entries);
+      await writeFile(process.env.APPLICATION_CATALOG_PATH, 'invalid json');
+      await assert.rejects(store.read(), { status: 503 });
+      await writeFile(process.env.APPLICATION_CATALOG_PATH, catalogSource);
+      assert.equal((await store.readVersioned()).revision, snapshot.revision);
+      const reduced = readCatalog().entries.filter(({ id }) => id !== 'sample');
+      await writeFile(process.env.APPLICATION_CATALOG_PATH, JSON.stringify(reduced));
+      await assert.rejects(store.read(), { code: 'invalid_database' });
+    });
   } finally {
     await new Promise((resolve) => server.close(resolve));
     delete process.env.APPLICATION_CATALOG_PATH;
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('broker reports an unavailable authority and releases responses when identity validation fails', async () => {
+  const request = { headers: { 'x-original-url': 'https://bonifacio.work/react/' } };
+  const response = {
+    writeHead(status, headers) { this.status = status; this.headers = headers; return this; },
+    end() {},
+  };
+  await catalogAuthorize(request, response, {
+    identity,
+    fetchAuth: async () => { throw new Error('unavailable'); },
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(response.headers, { 'Cache-Control': 'no-store' });
+
+  let cancelled = false;
+  const stream = new ReadableStream({ cancel() { cancelled = true; } });
+  await assert.rejects(catalogAuthorize(request, response, {
+    identity,
+    fetchAuth: async () => new Response(stream),
+  }), { code: 'authentication_required' });
+  assert.equal(cancelled, true);
+});
+
+test('registration rejects unreadable serialized URLs and oversized UTF-8 catalogs before replacing the file', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'bonifacio-catalog-limit-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'catalog.json');
+  const entries = [...readCatalog(path).entries];
+  const serialize = (value) => JSON.stringify(value, null, 2) + '\n';
+  function largeEntry() {
+    const id = 'app' + entries.length;
+    return { id, title: id, href: `https://example.com/${id}/${'a'.repeat(1800)}`, description: '한'.repeat(500) };
+  }
+  while (Buffer.byteLength(serialize([...entries, largeEntry()])) <= 256 * 1024) {
+    entries.push(largeEntry());
+  }
+  assert.ok(entries.length < 100);
+  const source = serialize(entries);
+  await writeFile(path, source, { mode: 0o600 });
+  const { revision } = readCatalog(path);
+  await assert.rejects(saveCatalogEntry(largeEntry(), revision, path), { status: 413 });
+  const expandedUrl = { ...largeEntry(), href: `https://example.com/${'한'.repeat(240)}` };
+  await assert.rejects(saveCatalogEntry(expandedUrl, revision, path), { status: 400 });
+  assert.equal(await readFile(path, 'utf8'), source);
+  assert.equal(readCatalog(path).revision, revision);
+  assert.deepEqual(await readdir(directory), ['catalog.json']);
 });

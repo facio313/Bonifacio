@@ -68,6 +68,8 @@ function renderServices(profile, applications) {
     application
     && typeof application.id === 'string'
     && typeof application.label === 'string'
+    && typeof application.href === 'string'
+    && /^\/[a-z][a-z0-9-]{0,47}\/$/.test(application.href)
     && permittedIds.has(application.id)
   ));
 
@@ -82,7 +84,7 @@ function renderServices(profile, applications) {
   for (const application of permittedApplications) {
     const item = document.createElement('li');
     const link = document.createElement('a');
-    link.href = `/${encodeURIComponent(application.id)}/`;
+    link.href = application.href;
     link.textContent = application.label;
     link.setAttribute('aria-label', `${application.label} 서비스로 이동`);
     item.append(link);

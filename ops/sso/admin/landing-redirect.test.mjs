@@ -30,6 +30,16 @@ test('landing keeps accounts with zero, multiple, or implicit application access
   }
 });
 
+test('the account API resolves sole runtime apps and mixed grants keep the directory', () => {
+  for (const groups of [
+    'user,portfolio-v2,access-pongdang',
+    'user,portfolio-v2,access-custom',
+    'user,portfolio-v2,access-react,access-pongdang',
+  ]) {
+    assert.equal(singleApplicationRedirect(groups), null);
+  }
+});
+
 test('landing redirect fails closed for malformed identity or non-landing requests', () => {
   for (const groups of [
     undefined,
