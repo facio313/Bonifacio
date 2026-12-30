@@ -28,9 +28,16 @@
         <p>내 계정과 이용 가능한 서비스를 확인하고 비밀번호를 변경할 수 있습니다.</p>
       </header>
 
-      <div id="message" class="message" role="status" aria-live="polite" tabindex="-1" hidden></div>
+      <p id="script-notice" class="message">
+        계정 화면이 열리지 않으면 자바스크립트를 켜고 <a href="/sso/user/">다시 불러오세요</a>.
+      </p>
+      <div id="session-notice" class="message" hidden>
+        <p id="session-status" role="status" tabindex="-1"></p>
+        <button type="button" id="retry-session" hidden>계정 정보 다시 불러오기</button>
+        <a id="session-login" href="/sso/" hidden>다시 로그인</a>
+      </div>
 
-      <section id="user-profile" class="panel profile-panel" aria-labelledby="profile-title" aria-busy="true">
+      <section id="user-profile" hidden class="panel profile-panel" aria-labelledby="profile-title" aria-busy="true">
         <div class="section-heading">
           <div>
             <p class="section-number" aria-hidden="true">01</p>
@@ -67,7 +74,7 @@
         </div>
       </section>
 
-      <section class="panel password-panel" aria-labelledby="password-title">
+      <section id="password-panel" hidden class="panel password-panel" aria-labelledby="password-title">
         <div class="section-heading">
           <div>
             <p class="section-number" aria-hidden="true">02</p>
@@ -78,42 +85,33 @@
           본인 확인을 위해 현재 비밀번호를 입력하세요. 변경이 끝나면 현재 화면에서 로그아웃됩니다.
         </p>
 
-        <form id="password-form" class="password-form">
-          <label for="current-password">현재 비밀번호</label>
-          <input
-            id="current-password"
-            name="currentPassword"
-            type="password"
-            maxlength="128"
-            autocomplete="current-password"
-            required
-          />
+        <form id="password-form" method="post" novalidate>
+          <fieldset id="password-fields" class="password-form" disabled>
+            <label for="current-password">현재 비밀번호</label>
+            <input id="current-password" name="currentPassword" type="password"
+              autocomplete="current-password" aria-describedby="current-error" required />
+            <p id="current-error" class="field-error" role="alert" hidden></p>
 
-          <label for="new-password">새 비밀번호</label>
-          <input
-            id="new-password"
-            name="newPassword"
-            type="password"
-            minlength="12"
-            maxlength="128"
-            autocomplete="new-password"
-            aria-describedby="password-hint"
-            required
-          />
+            <label for="new-password">새 비밀번호</label>
+            <input id="new-password" name="newPassword" type="password" minlength="14"
+              autocomplete="new-password" aria-describedby="password-hint password-length new-error" required />
+            <p id="new-error" class="field-error" role="alert" hidden></p>
+            <p id="password-hint" class="form-hint">
+              14자 이상 128자 이하로 영문 소문자, 숫자, 특수문자를 각각 하나 이상 포함하세요. 대문자는 선택사항입니다.
+            </p>
+            <span id="password-length" class="length"></span>
 
-          <label for="confirm-password">새 비밀번호 확인</label>
-          <input
-            id="confirm-password"
-            name="confirmPassword"
-            type="password"
-            minlength="12"
-            maxlength="128"
-            autocomplete="new-password"
-            required
-          />
-
-          <p id="password-hint" class="form-hint">12자 이상이며 영문 소문자, 숫자, 특수문자를 각각 하나 이상 포함하세요. 대문자는 선택사항입니다.</p>
-          <button id="password-submit" type="submit" disabled>비밀번호 변경</button>
+            <label for="confirm-password">새 비밀번호 확인</label>
+            <input id="confirm-password" name="confirmPassword" type="password" minlength="14"
+              autocomplete="new-password" aria-describedby="confirm-error" required />
+            <p id="confirm-error" class="field-error" role="alert" hidden></p>
+            <button id="password-submit" type="submit">비밀번호 변경</button>
+          </fieldset>
+          <div id="message" class="message" hidden>
+            <p id="password-status" tabindex="-1" role="alert"></p>
+            <button id="retry-password-session" type="button" hidden>계정 다시 확인</button>
+            <a id="password-login" href="/sso/" hidden>다시 로그인</a>
+          </div>
         </form>
       </section>
     </main>

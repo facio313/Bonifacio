@@ -70,6 +70,7 @@ test('user database round-trips without exposing password hashes', () => {
     disabled: false,
   });
   assert.equal(publicUser(parsed, 'missing'), undefined);
+  assert.equal(publicUser(parsed, 'constructor'), undefined);
   const publicResult = publicUsers(parsed);
   assert.equal(publicResult.length, 2);
   assert.equal(JSON.stringify(publicResult).includes('argon2'), false);
@@ -86,10 +87,10 @@ test('stored and current passwords retain compatibility while chosen passwords m
       (error) => error instanceof AdminError && error.code === 'invalid_password',
     );
   }
-  const minimum = 'newmember12!';
-  assert.equal(Array.from(minimum).length, 12);
+  const minimum = 'newmember1234!';
+  assert.equal(Array.from(minimum).length, 14);
   assert.equal(normalizeChosenPassword(minimum), minimum);
-  assert.equal(normalizeChosenPassword(`Aa1!${'🙂'.repeat(8)}`), `Aa1!${'🙂'.repeat(8)}`);
+  assert.equal(normalizeChosenPassword(`Aa1!${'🙂'.repeat(10)}`), `Aa1!${'🙂'.repeat(10)}`);
   assert.equal(normalizeChosenPassword('StrongPassword1!'), 'StrongPassword1!');
   assert.equal(normalizeChosenPassword('StrongPassword1★'), 'StrongPassword1★');
   const maximum = `Aa1!${'x'.repeat(124)}`;
@@ -97,8 +98,8 @@ test('stored and current passwords retain compatibility while chosen passwords m
   assert.equal(normalizeChosenPassword(maximum), maximum);
   for (const value of [
     'Short1!',
-    `Aa1!${'x'.repeat(7)}`,
-    `Aa1!${'🙂'.repeat(7)}`,
+    `Aa1!${'x'.repeat(9)}`,
+    `Aa1!${'🙂'.repeat(9)}`,
     'lowercaseonly!',
     'UPPERCASEONLY1!',
     'NoNumberPassword!',
@@ -266,9 +267,14 @@ test('delegated admins can manage only non-admin accounts', () => {
     () => assertAdminMayResetPassword(value, actor, 'owner'),
     (error) => error instanceof AdminError && error.code === 'chief_admin_required',
   );
+  assert.doesNotThrow(() => assertAdminMayResetPassword(value, actor, 'member'));
   assert.throws(
-    () => assertAdminMayResetPassword(value, actor, 'member'),
-    (error) => error instanceof AdminError && error.code === 'chief_admin_required',
+    () => assertAdminMayResetPassword(value, actor, 'delegate'),
+    (error) => error instanceof AdminError && error.code === 'self_password_reset_forbidden',
+  );
+  assert.throws(
+    () => assertAdminMayResetPassword(value, { username: 'member' }, 'delegate'),
+    (error) => error instanceof AdminError && error.code === 'admin_required',
   );
   assert.doesNotThrow(() => assertAdminMayResetPassword(value, { username: 'owner' }, 'member'));
   assert.doesNotThrow(() => assertAdminMayResetPassword(value, { username: 'owner' }, 'delegate'));
@@ -419,7 +425,15 @@ test('atomic store keeps a backup, mode 0600, and redacted audit log', async () 
   try {
     await writeFile(path, serializeUserDatabase(database()), { mode: 0o600 });
     const store = new UserStore(path, { minimumWriteIntervalMs: 0 });
-    await store.mutate({
+    await assert.rejects(store.mutate({
+      actor: 'owner', action: 'disable_user', target: 'member',
+      transform: async (value) => {
+        value.users.member.disabled = true;
+        throw new Error('write aborted before commit');
+      },
+    }), /write aborted before commit/);
+    assert.equal((await store.read()).users.member.disabled, false);
+    const committed = await store.mutate({
       actor: 'owner',
       action: 'disable_user',
       target: 'member',
@@ -428,6 +442,7 @@ test('atomic store keeps a backup, mode 0600, and redacted audit log', async () 
       },
     });
     assert.equal((await store.read()).users.member.disabled, true);
+    assert.equal(committed.revision, (await store.readVersioned()).revision);
     assert.equal((await stat(path)).mode & 0o777, 0o600);
     assert.equal((await readdir(join(directory, 'backups'))).length, 1);
     const audit = await readFile(join(directory, 'audit.jsonl'), 'utf8');
@@ -451,8 +466,9 @@ test('admin API creates and lists a redacted account through all authentication 
   let passwordHashCalls = 0;
   await mkdir(current, { mode: 0o700 });
   await writeFile(path, serializeUserDatabase(database()), { mode: 0o600 });
+  const store = new UserStore(path, { minimumWriteIntervalMs: 0 });
   const server = createServer(createHandler({
-    store: new UserStore(path, { minimumWriteIntervalMs: 0 }),
+    store,
     edgeSecret,
     generateCredential: async () => ({ password: temporaryPassword, digest }),
     verifyCredential: async () => {
@@ -506,6 +522,16 @@ test('admin API creates and lists a redacted account through all authentication 
     const initialList = await initialListResponse.json();
     assert.match(initialList.revision, /^[a-f0-9]{64}$/);
 
+    assert.deepEqual(initialList.actor, session.actor);
+    assert.deepEqual(initialList.authorization, session.authorization);
+    // Only the authorization read may succeed. A response assembled by
+    // reading the store again would lose the already-issued credential.
+    const readVersioned = store.readVersioned.bind(store);
+    let reads = 0;
+    store.readVersioned = async () => {
+      if (++reads > 1) throw new Error('post-commit read failed');
+      return readVersioned();
+    };
     const createResponse = await fetch(`${base}/users`, {
       method: 'POST',
       headers: {
@@ -524,7 +550,9 @@ test('admin API creates and lists a redacted account through all authentication 
         applications: ['feelmyrythm', 'garak'],
       }),
     });
+    store.readVersioned = readVersioned;
     assert.equal(createResponse.status, 201);
+    assert.equal(reads, 1);
     const created = await createResponse.json();
     assert.equal(created.temporaryPassword, temporaryPassword);
     assert.equal(created.user.role, 'user');
@@ -535,6 +563,7 @@ test('admin API creates and lists a redacted account through all authentication 
     const listResponse = await fetch(`${base}/users`, { headers: identityHeaders });
     assert.equal(listResponse.status, 200);
     const listed = await listResponse.json();
+    assert.equal(listed.revision, created.revision);
     assert.equal(listed.users.some((user) => user.username === 'new-member'), true);
     assert.equal(JSON.stringify(listed).includes('password'), false);
     assert.equal(JSON.stringify(listed).includes('argon2'), false);
@@ -650,11 +679,11 @@ test('admin API creates and lists a redacted account through all authentication 
   }
 });
 
-test('admin password reset accepts a chosen password only after validation and authorization', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'bonifacio-chosen-password-'));
+test('admin password reset generates one credential only after validation and authorization', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'bonifacio-reset-'));
   const path = join(directory, 'users_database.yml');
   const edgeSecret = 'test-edge-secret-with-at-least-32-bytes';
-  const chosenPassword = 'newmember12!';
+  const temporaryPassword = 'one-time-reset-not-stored';
   const initial = database();
   initial.users.delegate = {
     disabled: false,
@@ -665,14 +694,14 @@ test('admin password reset accepts a chosen password only after validation and a
   };
   await writeFile(path, serializeUserDatabase(initial), { mode: 0o600 });
   const store = new UserStore(path, { minimumWriteIntervalMs: 0 });
-  const hashed = [];
+  let generated = 0;
   const server = createServer(createHandler({
     store,
     edgeSecret,
-    generateCredential: async () => assert.fail('A chosen password must not be replaced with a generated value'),
-    hashCredential: async (password) => {
-      hashed.push(password);
-      return changedDigest;
+    hashCredential: async () => assert.fail('A reset must never hash an operator-chosen password'),
+    generateCredential: async () => {
+      generated += 1;
+      return { password: temporaryPassword, digest: changedDigest };
     },
   }));
   try {
@@ -693,7 +722,7 @@ test('admin password reset accepts a chosen password only after validation and a
     const session = await sessionResponse.json();
     const cookie = sessionResponse.headers.get('set-cookie')?.split(';', 1)[0];
     const original = await store.readVersioned();
-    const body = { newPassword: chosenPassword, confirmPassword: chosenPassword };
+    const body = {};
     const reset = (target, values = body, headers = {}) => fetch(`${base}/users/${target}/reset-password`, {
       method: 'POST',
       headers: {
@@ -707,25 +736,20 @@ test('admin password reset accepts a chosen password only after validation and a
       },
       body: JSON.stringify(values),
     });
-    for (const [values, expectedError] of [
-      [{}, 'invalid_input'],
-      [{ newPassword: chosenPassword }, 'invalid_input'],
-      [{ ...body, username: 'owner' }, 'invalid_input'],
-      [{ newPassword: 'Aa1!xxxxxxx', confirmPassword: 'Aa1!xxxxxxx' }, 'invalid_password'],
-      [{ newPassword: `Aa1!${'x'.repeat(125)}`, confirmPassword: `Aa1!${'x'.repeat(125)}` }, 'invalid_password'],
-      [{ newPassword: 'lowercaseonly!', confirmPassword: 'lowercaseonly!' }, 'invalid_password'],
-      [{ ...body, confirmPassword: 'OtherMember12!' }, 'password_confirmation_mismatch'],
+    for (const values of [
+      { newPassword: temporaryPassword },
+      { username: 'owner' },
+      { newPassword: temporaryPassword, confirmPassword: temporaryPassword },
     ]) {
       const response = await reset('member', values);
       assert.equal(response.status, 400);
-      assert.equal((await response.json()).error, expectedError);
+      assert.equal((await response.json()).error, 'invalid_input');
     }
     for (const [headers, status, expectedError] of [
       [{ 'X-CSRF-Token': '' }, 403, 'invalid_csrf'],
       [{ 'X-Portfolio-Edge-Secret': '' }, 401, 'untrusted_edge'],
       [{ Origin: 'https://untrusted.invalid' }, 403, 'invalid_origin'],
       [headersFor('member'), 403, 'admin_required'],
-      [headersFor('delegate'), 403, 'chief_admin_required'],
     ]) {
       const response = await reset('member', body, headers);
       assert.equal(response.status, status);
@@ -740,19 +764,28 @@ test('admin password reset accepts a chosen password only after validation and a
     const selfReset = await reset('owner');
     assert.equal(selfReset.status, 403);
     assert.equal((await selfReset.json()).error, 'self_password_reset_forbidden');
-    const missing = await reset('missing');
-    assert.equal(missing.status, 404);
-    assert.equal((await missing.json()).error, 'user_not_found');
-    assert.deepEqual(hashed, []);
+    for (const name of ['missing', 'constructor']) {
+      const missing = await reset(name);
+      assert.equal(missing.status, 404);
+      assert.equal((await missing.json()).error, 'user_not_found');
+    }
+    assert.equal(generated, 0);
     assert.equal((await store.readVersioned()).revision, original.revision);
 
-    assert.equal(Array.from(chosenPassword).length, 12);
-    const response = await reset('member');
+    const delegatedSession = await fetch(base + '/session', { headers: headersFor('delegate') });
+    const response = await reset('member', body, {
+      ...headersFor('delegate'),
+      Cookie: delegatedSession.headers.get('set-cookie').split(';')[0],
+      'X-CSRF-Token': (await delegatedSession.json()).csrfToken,
+    });
     assert.equal(response.status, 200);
     const result = await response.json();
-    assert.deepEqual(Object.keys(result), ['revision']);
+    assert.deepEqual(Object.keys(result).sort(), ['revision', 'temporaryPassword', 'user']);
+    assert.deepEqual(result.user, publicUser(initial, 'member'));
+    assert.equal(result.temporaryPassword, temporaryPassword);
+    assert.equal(result.revision, (await store.readVersioned()).revision);
     assert.notEqual(result.revision, original.revision);
-    assert.deepEqual(hashed, [chosenPassword]);
+    assert.equal(generated, 1);
     const stored = await store.read();
     assert.equal(stored.users.member.password, changedDigest);
     assert.deepEqual(stored.users.owner, initial.users.owner);
@@ -769,20 +802,24 @@ test('admin password reset accepts a chosen password only after validation and a
       'If-Match': result.revision,
     });
     assert.equal(privilegedReset.status, 200);
-    assert.deepEqual(Object.keys(await privilegedReset.json()), ['revision']);
+    const privilegedResult = await privilegedReset.json();
+    assert.deepEqual(privilegedResult.user, publicUser(initial, 'delegate'));
+    assert.equal(privilegedResult.temporaryPassword, temporaryPassword);
     assert.equal((await store.read()).users.delegate.password, changedDigest);
-    assert.deepEqual(hashed, [chosenPassword, chosenPassword]);
+    assert.equal(generated, 2);
 
     const audit = await readFile(store.auditPath, 'utf8');
-    assert.equal(audit.includes(chosenPassword), false);
+    assert.equal(audit.includes(temporaryPassword), false);
     assert.equal(audit.includes(digest), false);
     assert.equal(audit.includes(changedDigest), false);
     const events = audit.trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(events.length, 4);
     assert.ok(events.every((event) => event.action === 'reset_password'));
-    assert.equal((await readFile(path, 'utf8')).includes(chosenPassword), false);
+    assert.deepEqual(events.filter(({ phase }) => phase === 'committed').map(({ actor, target }) => [actor, target]),
+      [['delegate', 'member'], ['owner', 'delegate']]);
+    assert.equal((await readFile(path, 'utf8')).includes(temporaryPassword), false);
     for (const name of await readdir(store.backupDirectory)) {
-      assert.equal((await readFile(join(store.backupDirectory, name), 'utf8')).includes(chosenPassword), false);
+      assert.equal((await readFile(join(store.backupDirectory, name), 'utf8')).includes(temporaryPassword), false);
     }
   } finally {
     await new Promise((resolve) => server.close(resolve));
@@ -903,8 +940,8 @@ test('self-service API exposes one exact profile and changes only that account p
 
     const passwordBody = {
       currentPassword: 'current-member-password',
-      newPassword: 'newmember12!',
-      confirmPassword: 'newmember12!',
+      newPassword: 'newmember1234!',
+      confirmPassword: 'newmember1234!',
     };
     const crossCsrfResponse = await fetch(`${userApi}/account/password`, {
       method: 'POST',
@@ -1249,7 +1286,7 @@ test('self-service limits each account to five crypto attempts per rolling ten m
     },
     async mutate({ transform }) {
       writerCalls += 1;
-      await transform(database());
+      return { result: await transform(database()), revision };
     },
   };
   const server = createServer(createHandler({
@@ -1380,7 +1417,7 @@ test('self-service reserves three successful changes per rolling day without cha
     },
     async mutate({ transform }) {
       writerCalls += 1;
-      await transform(database());
+      return { result: await transform(database()), revision };
     },
   };
   const server = createServer(createHandler({
@@ -1537,10 +1574,11 @@ test('admin mutations recheck central admin state before spawning a password has
         'X-CSRF-Token': session.csrfToken,
         'If-Match': 'a'.repeat(64),
       },
-      body: JSON.stringify({ newPassword: 'NewMember12!', confirmPassword: 'NewMember12!' }),
+      body: JSON.stringify({}),
     });
     assert.equal(resetResponse.status, 403);
     assert.equal((await resetResponse.json()).error, 'admin_required');
+    assert.equal(generated, 0);
     assert.equal(hashed, 0);
   } finally {
     await new Promise((resolve) => server.close(resolve));

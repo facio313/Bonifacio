@@ -1,8 +1,9 @@
 /* 00 — INTRO / HERO section. Full viewport. */
+import type { MouseEventHandler } from 'react'
 import { CatalogFeedback, type ApplicationCatalogState } from '../ApplicationCatalog'
 import { Arrow, LiveDot } from '../atoms'
 import { SectionRail } from '../Nav'
-import { EditableLink, EditableText } from '../ContentEditor'
+import { EditableLink, EditableText, useEditableValue } from '../ContentEditor'
 import { BLOG_HREF } from '../../blog.config'
 import { BIO_LINE } from '../../site'
 import {
@@ -10,26 +11,28 @@ import {
   accountNavigationForRole,
 } from '../../accountNavigation.mjs'
 
-export const Profile = ({ directory }: { directory: ApplicationCatalogState }) => {
+interface ProfileProps {
+  directory: ApplicationCatalogState
+  onViewAll: MouseEventHandler<HTMLAnchorElement>
+}
+
+export const Profile = ({ directory, onViewAll }: ProfileProps) => {
   const accountNavigation = accountNavigationForRole(directory.catalog?.role) ?? SELF_SERVICE_ACCOUNT_NAVIGATION
   const monitor = directory.applications.find((app) => app.id === 'monitor')
+  const monitorLabel = useEditableValue('profile.utility.monitor', 'Monitor')
 
   return (
     <section
       id="intro"
+      aria-labelledby="portal-title"
       className="section"
       data-screen-label="00 Intro"
     >
       <SectionRail num="00" label="Intro" />
 
-      {/* top utility row pinned to top of section */}
       <div
         className="intro-utility"
         style={{
-          position: 'absolute',
-          top: 32,
-          left: 120,
-          right: 120,
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
@@ -63,7 +66,7 @@ export const Profile = ({ directory }: { directory: ApplicationCatalogState }) =
               as="span"
             />
           </span>
-          {monitor && <EditableLink className="monitor-link" href={monitor.href} aria-label="서버 모니터 열기">
+          {monitor && <EditableLink className="monitor-link" href={monitor.href} aria-label={`${monitorLabel} 열기`}>
             <EditableText
               contentKey="profile.utility.monitor"
               label="Monitor 버튼"
@@ -93,7 +96,10 @@ export const Profile = ({ directory }: { directory: ApplicationCatalogState }) =
           maxWidth: 1280,
         }}
       >
-        <ServiceShortcuts directory={directory} />
+        <h1 id="portal-title">
+          <EditableText contentKey="profile.portalTitle" label="포털 제목" defaultValue="Bonifacio 서비스 포털" />
+        </h1>
+        <ServiceShortcuts directory={directory} onViewAll={onViewAll} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           <div>
             <div
@@ -119,12 +125,12 @@ export const Profile = ({ directory }: { directory: ApplicationCatalogState }) =
           </div>
 
           <div>
-            <h1
+            <p
               style={{
                 margin: 0,
                 fontFamily: 'var(--font-display)',
-                fontSize: 'clamp(44px, 6.4vw, 96px)',
-                lineHeight: 1.02,
+                fontSize: 'clamp(24px, 3.2vw, 44px)',
+                lineHeight: 1.15,
                 letterSpacing: '-0.05em',
                 fontWeight: 700,
                 color: 'var(--ink)',
@@ -157,7 +163,7 @@ export const Profile = ({ directory }: { directory: ApplicationCatalogState }) =
                   </>
                 )}
               />
-            </h1>
+            </p>
           </div>
 
           <div>
@@ -191,6 +197,7 @@ export const Profile = ({ directory }: { directory: ApplicationCatalogState }) =
             >
               <EditableLink
                 href="#works"
+                onClick={onViewAll}
                 className="intro-action"
                 style={{
                   display: 'inline-flex',
@@ -291,10 +298,6 @@ export const Profile = ({ directory }: { directory: ApplicationCatalogState }) =
       <div
         className="intro-scroll"
         style={{
-          position: 'absolute',
-          bottom: 32,
-          left: 120,
-          right: 120,
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'flex-end',
@@ -326,27 +329,37 @@ export const Profile = ({ directory }: { directory: ApplicationCatalogState }) =
   )
 }
 
-function ServiceShortcuts({ directory }: { directory: ApplicationCatalogState }) {
-  const { applications } = directory
+function ServiceShortcuts({ directory, onViewAll }: ProfileProps) {
+  const { applications, catalog } = directory
   return (
     <nav className="service-shortcuts" aria-label="서비스 바로가기">
       <div className="service-shortcuts-heading">
         <EditableText contentKey="profile.preview.label" label="바로가기 제목" defaultValue="서비스 바로가기" />
-        <EditableLink href="#works">
+        <EditableLink href="#works" onClick={onViewAll}>
           <EditableText contentKey="profile.preview.viewAll" label="전체 서비스 링크" defaultValue="전체 보기" />
           <Arrow size={12} />
         </EditableLink>
       </div>
       <CatalogFeedback directory={directory} />
+      {catalog?.accessibleApplicationIds.length === 0 && (
+        <p className="works-feedback">
+          이 계정에 배정된 내부 서비스가 없습니다. 이용하려면 관리자에게 권한을 요청해 주세요.
+          <EditableLink href="/sso/user/">내 정보 확인</EditableLink>
+        </p>
+      )}
       {applications.length > 0 && <ul>
         {applications.slice(0, 6).map((app) => (
           <li key={app.id}>
             <EditableLink href={app.href} target={app.external ? '_blank' : undefined}
               rel={app.external ? 'noopener noreferrer' : undefined}>
               <span aria-hidden="true" style={{ color: app.color }}>{app.icon}</span>
-              {app.id === 'wgang' ? app.title : (
-                <EditableText contentKey={`works.app.${app.id}.title`} label={`${app.title} 서비스 이름`} defaultValue={app.title} />
-              )}
+              <span>
+                {app.id === 'wgang' ? app.title : (
+                  <EditableText contentKey={`works.app.${app.id}.title`} label={`${app.title} 서비스 이름`} defaultValue={app.title} />
+                )}
+                {app.disambiguator && <small className="service-path">{app.disambiguator}</small>}
+                {app.external && <small className="service-path">외부 링크 · 새 탭</small>}
+              </span>
               <Arrow size={12} rotate={app.external ? -45 : 0} />
             </EditableLink>
           </li>

@@ -7,7 +7,7 @@ export const SELF_SERVICE_ACCOUNT_NAVIGATION = Object.freeze({
 const CHIEF_ADMIN_ACCOUNT_NAVIGATION = Object.freeze({
   href: '/sso/admin/',
   label: 'SSO ADMIN',
-  ariaLabel: 'SSO 관리 콘솔 열기',
+  ariaLabel: 'SSO ADMIN 관리 콘솔 열기',
 });
 
 export function accountNavigationForRole(role) {

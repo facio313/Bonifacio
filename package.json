@@ -9,6 +9,7 @@
     "build:raw": "tsc && vite build && node ops/sso/admin/landing-assets.mjs",
     "preview": "PORTFOLIO_AUTH_MODE=local ./scripts/portfolio-auth-mode.sh exec -- npm run preview:raw",
     "preview:raw": "vite preview",
+    "preview:accounts": "PORTFOLIO_AUTH_MODE=local ./scripts/portfolio-auth-mode.sh exec -- node scripts/preview-accounts.mjs",
     "test:sso-admin": "./scripts/portfolio-auth-mode.sh exec -- npm run test:sso-admin:raw",
     "test:sso-admin:raw": "node --test ops/sso/*.test.mjs ops/sso/admin/*.test.mjs",
     "test:portfolio-auth": "./scripts/test-portfolio-auth-mode.sh",

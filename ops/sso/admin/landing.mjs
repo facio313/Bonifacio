@@ -24,7 +24,7 @@ const missingPage = Buffer.from(`<!doctype html><html lang="ko"><meta charset="u
 <title>페이지를 찾을 수 없습니다 · Bonifacio</title><main>
 <h1>페이지를 찾을 수 없습니다</h1>
 <p>주소를 확인하거나 내 정보에서 이용할 수 있는 서비스를 찾아보세요.</p>
-<a href="/sso/user/">내 정보</a> · <a href="/#works">서비스 목록</a>
+<a href="/sso/user/">내 정보와 서비스 목록</a> · <a href="/sso/logout?rd=https%3A%2F%2Fbonifacio.work%2F">로그아웃</a>
 </main></html>`);
 
 function selectEncoding(header, entry) {

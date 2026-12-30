@@ -3,7 +3,11 @@ import test from 'node:test';
 
 import {
   PAGE_SIZE,
+  accountRequest,
+  accountUpdate,
   applicationSummary,
+  canReissue,
+  distinguishApplications,
   filterUsers,
   paginateUsers,
   roleLabel,
@@ -89,4 +93,67 @@ test('pagination bounds rendered users even for a large directory', () => {
   assert.equal(last.page, 4);
   assert.equal(last.users.length, 13);
   assert.equal(last.end, 103);
+});
+
+test('renaming an account never replaces grants or state, including implicit chief grants', () => {
+  const member = { ...users[1], disabled: true, applications: ['react', 'new-app'] };
+  assert.deepEqual(accountUpdate(member, { ...member, displayName: ' 새 이름 ' }), { displayName: '새 이름' });
+  assert.equal(accountUpdate(member, member), null);
+  assert.deepEqual(accountUpdate(users[0], { ...users[0], displayName: '관리자', applications: [] }), {
+    displayName: '관리자',
+  });
+  assert.deepEqual(accountUpdate(member, { ...member, disabled: false }), {
+    displayName: member.displayName,
+    role: 'user',
+    disabled: false,
+    applications: member.applications,
+  });
+});
+
+test('only a different chief can reissue a privileged account and administrators can reissue ordinary accounts', () => {
+  for (const role of ['user', 'admin', 'chief-admin']) {
+    const actor = { username: 'actor', role };
+    assert.equal(canReissue(actor, actor), false);
+    assert.equal(canReissue(actor, { username: 'other', role: 'user' }), role !== 'user');
+    for (const target of ['admin', 'chief-admin']) {
+      assert.equal(canReissue(actor, { username: 'other', role: target }), role === 'chief-admin');
+    }
+  }
+  assert.equal(canReissue(null, users[1]), false);
+  assert.equal(canReissue(users[0], { username: 'other', role: 'unknown' }), false);
+});
+
+test('repeated catalog names are distinguishable without mutating the catalog or changing the destination', () => {
+  const catalog = [
+    { id: 'report', label: '보고서', href: '/team/' },
+    { id: 'metrics', label: '보고서', href: '/metrics/' },
+    { id: 'unique', label: '기타', href: '/etc/' },
+  ];
+  const labels = distinguishApplications(catalog);
+  assert.deepEqual(labels.map(({ label }) => label), ['보고서 (report)', '보고서 (metrics)', '기타']);
+  assert.equal(labels[0].href, '/team/');
+  assert.equal(catalog[0].label, '보고서');
+});
+
+test('account requests reject sign-in redirects and ambiguous writes without retrying them', async (context) => {
+  const responses = [
+    new Response(null, { status: 302, headers: { Location: '/sso/' } }),
+    new Response(null, { status: 401 }),
+    new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }),
+    Response.json({}),
+    new Response('{', { headers: { 'Content-Type': 'application/json' } }),
+    Response.json({ error: 'invalid_csrf' }, { status: 403 }),
+    Response.json({ changed: true }),
+  ];
+  const mock = context.mock.method(globalThis, 'fetch', async (_, options) => {
+    assert.equal(options.redirect, 'manual');
+    return responses.shift();
+  });
+  const submit = () => accountRequest('/example', (data) => data.changed === true, { method: 'POST', body: {} });
+  await assert.rejects(submit, { login: true });
+  await assert.rejects(submit, { login: true });
+  for (let i = 0; i < 3; i++) await assert.rejects(submit, { uncertain: true });
+  await assert.rejects(submit, { code: 'invalid_csrf', uncertain: false });
+  assert.deepEqual(await submit(), { changed: true });
+  assert.equal(mock.mock.callCount(), 7);
 });

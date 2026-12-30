@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { BLOG_HREF, publishedBlogPosts } from '../../blog.config'
 import type { BlogPostPreview } from '../../blog.config'
 import { Arrow, Reveal } from '../atoms'
-import { EditableLink, EditableText, useContentEditMode, useEditableValue } from '../ContentEditor'
+import { EditableLink, EditableText, useContentEditMode } from '../ContentEditor'
 import { BigNumber, SectionRail } from '../Nav'
 
 const BlogIndexMark = () => {
@@ -23,7 +23,7 @@ const BlogIndexMark = () => {
           defaultValue="B"
           as="span"
         />
-        <span>.</span>
+        {!editMode && <span>.</span>}
       </strong>
       <EditableText
         contentKey="blog.decoration.index"
@@ -40,7 +40,6 @@ const publishDate = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', time
 const BlogPostRow = ({ post, index }: { post: BlogPostPreview; index: number }) => {
   const indexLabel = String(index + 1).padStart(2, '0')
   const publishLabel = post.publishedAt && publishDate.format(new Date(post.publishedAt))
-  const editedTitle = useEditableValue(`blog.posts.${post.slug}.title`, post.title)
 
   return (
     <Reveal delay={index * 90} className="blog-post-reveal">
@@ -48,7 +47,6 @@ const BlogPostRow = ({ post, index }: { post: BlogPostPreview; index: number }) 
         href={`${BLOG_HREF}posts/${encodeURIComponent(post.slug)}`}
         editingAs="div"
         className="blog-post-row"
-        aria-label={`${editedTitle} — 글 읽기`}
       >
         <span className="blog-post-index">{indexLabel}</span>
         <span className="blog-post-body">
@@ -99,48 +97,57 @@ const BlogPostRow = ({ post, index }: { post: BlogPostPreview; index: number }) 
   )
 }
 
+type Feed = { status: 'waiting' | 'loading' | 'error' }
+  | { status: 'ready'; posts: BlogPostPreview[]; partial: boolean }
+
 function useVisibleBlogPosts() {
   const section = useRef<HTMLElement>(null)
-  const [posts, setPosts] = useState<BlogPostPreview[]>([])
-  const [message, setMessage] = useState('')
+  const [feed, setFeed] = useState<Feed>({ status: 'waiting' })
 
   useEffect(() => {
     const element = section.current
     if (!element) return
-    const controller = new AbortController()
-    let timeout: number | undefined
+    if (typeof IntersectionObserver === 'undefined') {
+      setFeed({ status: 'loading' })
+      return
+    }
     const observer = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return
       observer.disconnect()
-      setMessage('최근 글을 불러오는 중입니다.')
-      timeout = window.setTimeout(() => controller.abort('timeout'), 10000)
-      publishedBlogPosts(controller.signal).then((items) => {
-        if (controller.signal.aborted) return
-        setPosts(items)
-        setMessage(items.length ? '' : '아직 공개된 글이 없습니다.')
-      }).catch(() => {
-        if (!controller.signal.aborted || controller.signal.reason === 'timeout') {
-          setMessage('최근 글을 불러오지 못했습니다. 블로그에서 글 목록을 확인할 수 있습니다.')
-        }
-      }).finally(() => window.clearTimeout(timeout))
+      setFeed({ status: 'loading' })
     })
     observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (feed.status !== 'loading') return
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => {
+      controller.abort()
+      setFeed({ status: 'error' })
+    }, 10000)
+    publishedBlogPosts(controller.signal).then((result) => {
+      if (!controller.signal.aborted) setFeed({ status: 'ready', ...result })
+    }).catch(() => {
+      if (!controller.signal.aborted) setFeed({ status: 'error' })
+    }).finally(() => window.clearTimeout(timeout))
     return () => {
-      observer.disconnect()
       window.clearTimeout(timeout)
       controller.abort()
     }
-  }, [])
+  }, [feed.status])
 
-  return { section, posts, message }
+  return { section, feed, retry: () => setFeed({ status: 'loading' }) }
 }
 
 export const Blog = () => {
-  const { section, posts, message } = useVisibleBlogPosts()
+  const { section, feed, retry } = useVisibleBlogPosts()
   return (
     <section
       ref={section}
       id="blog"
+      aria-labelledby="blog-title"
       className="section blog-section"
       data-screen-label="03 Blog"
       style={{ background: 'var(--blog-bg)' }}
@@ -148,6 +155,7 @@ export const Blog = () => {
       <SectionRail num="03" label="Blog" />
 
       <BigNumber
+        titleId="blog-title"
         n="03"
         kicker={
           <EditableText
@@ -191,9 +199,17 @@ export const Blog = () => {
           <BlogIndexMark />
         </Reveal>
 
-        <div className="blog-list" aria-label="최근 공개된 블로그 글">
-          {message && <p role="status" className="blog-post-excerpt">{message}</p>}
-          {posts.map((post, index) => <BlogPostRow key={post.slug} post={post} index={index} />)}
+        <div className="blog-list" role="region" aria-label="최근 공개된 블로그 글">
+          <p role="status" className="blog-post-excerpt">
+            {feed.status === 'loading' && '최근 글을 불러오는 중입니다.'}
+            {feed.status === 'error' && '최근 글을 불러오지 못했습니다. 블로그에서 글 목록을 확인할 수 있습니다.'}
+            {feed.status === 'ready' && !feed.posts.length && '아직 공개된 글이 없습니다.'}
+            {feed.status === 'ready' && feed.partial && '일부 글의 정보를 확인하지 못해 나머지 글만 표시합니다.'}
+          </p>
+          {feed.status === 'error' && <button type="button" className="blog-retry" onClick={retry}>다시 시도</button>}
+          {feed.status === 'ready' && feed.posts.map((post, index) => (
+            <BlogPostRow key={post.slug} post={post} index={index} />
+          ))}
         </div>
 
         <Reveal delay={280} className="blog-action">

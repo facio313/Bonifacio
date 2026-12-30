@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import type { App } from '../types/app'
+import './application-catalog.css'
 
 declare const __LOCAL_PORTFOLIO__: boolean
 
@@ -16,6 +17,10 @@ interface Catalog {
 type Status = 'loading' | 'local' | 'ready' | 'error' | 'signed-out' | 'forbidden'
 
 const endpoint = '/sso/user/api/applications'
+const loginHref = () => {
+  const target = window.location.pathname === '/index.html' ? '/index.html#works' : '/#works'
+  return '/sso/?' + new URLSearchParams({ rd: new URL(target, window.location.origin).href })
+}
 const invalidResponse = '서비스 목록 응답을 확인할 수 없습니다.'
 const internalPath = /^\/[a-z][a-z0-9-]{0,47}\/$/
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -75,11 +80,19 @@ function visibleApplications(defaultApps: App[], catalog: Catalog): App[] {
   for (const entry of catalog.entries) {
     const source = byId.get(entry.id)
     byId.set(entry.id, {
-      ...(source ?? { status: 'live', tags: ['App'], color: '#168fa6', icon: '↗' }),
+      ...(source ?? { status: 'registered', tags: ['App'], color: '#168fa6', icon: '↗' }),
       ...entry, external: !entry.href.startsWith('/'),
     })
   }
+  const titles = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const { title } of byId.values()) {
+    if (titles.has(title)) duplicates.add(title)
+    titles.add(title)
+  }
   return [...byId.values()].filter((app) => app.external || permitted.has(app.id))
+    .map((app) => duplicates.has(app.title)
+      ? { ...app, disambiguator: app.external ? app.id : app.href } : app)
 }
 
 export function useApplicationCatalog(defaultApps: App[]) {
@@ -139,95 +152,203 @@ export function CatalogFeedback({ directory, announce = false }: { directory: Ap
   const { status, error, retry } = directory
   const role = announce ? 'status' : undefined
   if (status === 'loading') return <p role={role} className="works-feedback">이용 가능한 서비스를 불러오는 중…</p>
+  if (__LOCAL_PORTFOLIO__ && status === 'local') {
+    return <p className="works-feedback">단독 미리보기입니다. 내 정보, 내부 서비스와 블로그는 별도 서버를 연결해야 열립니다.</p>
+  }
   if (!error) return null
 
-  const returnPath = window.location.pathname === '/index.html' ? '/index.html#works' : '/#works'
-  const loginHref = '/sso/?' + new URLSearchParams({ rd: new URL(returnPath, window.location.origin).href })
   return <div className="works-feedback" role={role}>
     <span>{error}</span>
-    {status === 'signed-out' && <a href={loginHref}>다시 로그인</a>}
-    {status === 'forbidden' && <a href="/sso/user/">내 정보</a>}
+    {status === 'signed-out' && <a href={loginHref()} tabIndex={0}>다시 로그인</a>}
+    {status === 'forbidden' && <a href="/sso/user/" tabIndex={0}>내 정보</a>}
     <button type="button" onClick={retry}>다시 시도</button>
   </div>
 }
 
-export function AddApplication({ catalog, onSave }: { catalog: Catalog; onSave: (value: Catalog) => void }) {
+const emptyEntry: Entry = { id: '', title: '', href: '', description: '' }
+type Phase = '로그인 확인 중' | '등록 요청 전송 중' | '등록 결과 확인 중'
+
+function canonicalHref(input: string) {
+  const url = new URL(input, 'https://bonifacio.work')
+  return ['bonifacio.work', 'www.bonifacio.work'].includes(url.hostname) ? url.pathname : url.href
+}
+
+interface AddApplicationProps {
+  catalog: Catalog
+  onSave: (value: Catalog) => void
+  onView: (id: string) => void
+}
+
+export function AddApplication({ catalog, onSave, onView }: AddApplicationProps) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const [busy, setBusy] = useState(false)
+  const operation = useRef<AbortController | null>(null)
+  const [phase, setPhase] = useState<Phase | null>(null)
+  const [draft, setDraft] = useState(emptyEntry)
+  const [pending, setPending] = useState(false)
+  const [loginRequired, setLoginRequired] = useState(false)
   const [error, setError] = useState('')
-  const [saved, setSaved] = useState('')
+  const [saved, setSaved] = useState<Entry | null>(null)
+
+  useEffect(() => () => operation.current?.abort(), [])
   if (!catalog.canManage) return null
+
+  function closeDraft() {
+    setPending(false)
+    setLoginRequired(false)
+    setDraft(emptyEntry)
+    setError('')
+    dialog.current?.close()
+  }
+
+  function cancel() {
+    if (operation.current) {
+      operation.current.abort()
+      operation.current = null
+      setPhase(null)
+      setError(pending
+        ? '대기를 중단했습니다. 서버에 등록됐을 수 있으니 결과를 확인해 주세요.'
+        : '확인을 중단했습니다. 입력한 내용은 이 창에 남아 있습니다.')
+      return
+    }
+    closeDraft()
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const form = event.currentTarget
-    const values = new FormData(form)
-    const field = (name: string) => String(values.get(name) ?? '')
-    const entry = { id: field('id'), href: field('href'), title: field('title').trim(), description: field('description').trim() }
-    let sent = false
-    function finish(updated: Catalog, message: string) {
-      onSave(updated)
-      form.reset()
-      dialog.current?.close()
-      setSaved(message)
+    if (operation.current) return
+    const entry = { ...draft, title: draft.title.trim(), description: draft.description.trim() }
+    if (!entry.title) {
+      setError('앱 이름을 입력해 주세요.')
+      return
     }
-    setBusy(true)
+    const controller = new AbortController()
+    operation.current = controller
+    const signal = () => AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])
+    let sent = pending
     setError('')
-    try {
-      const session = await requestJson('/sso/user/api/session')
-      if (!isRecord(session) || typeof session.csrfToken !== 'string' || !session.csrfToken) {
-        throw new Error('로그인 정보를 확인하지 못했습니다. 다시 로그인해 주세요.')
+
+    // Only the explicit initial submission may send a POST. After interruption
+    // or sign-in, compare the original draft with a freshly authorized catalog.
+    function reconcile(updated: Catalog) {
+      if (controller.signal.aborted) return
+      onSave(updated)
+      setPending(false)
+      setLoginRequired(false)
+      if (!updated.canManage) {
+        closeDraft()
+        return
       }
-      sent = true
-      const result = await requestJson(endpoint, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrfToken, 'If-Match': catalog.revision },
-        body: JSON.stringify(entry),
-      })
-      if (!dialog.current) return
-      finish(parseCatalog(result), '앱을 등록했습니다. 내부 앱 권한은 SSO 계정 관리에서 설정할 수 있습니다.')
-    } catch (error) {
-      if (!dialog.current) return
-      // The write may have committed before the browser lost its response.
-      // Reconcile against the persisted catalog without issuing another POST.
-      const uncertain = !(error instanceof RequestError) || error.status === 409 || error.status >= 500 || error.status < 400
-      if (sent && uncertain) {
-        try {
-          const updated = parseCatalog(await requestJson(endpoint))
-          if (!dialog.current) return
-          const url = new URL(entry.href, 'https://bonifacio.work')
-          const href = ['bonifacio.work', 'www.bonifacio.work'].includes(url.hostname) ? url.pathname : url.href
-          if (updated.entries.some((app) => app.id === entry.id && app.href === href
-            && app.title === entry.title && app.description === entry.description)) {
-            finish(updated, '입력한 앱이 서비스 목록에 등록된 것을 확인했습니다.')
-          } else {
-            onSave(updated)
-            setError('목록을 다시 확인했습니다. 식별자와 주소를 확인한 뒤 다시 추가해 주세요.')
-          }
-        } catch {
-          setError('등록 여부를 확인하지 못했습니다. 서비스 목록을 새로고침해 확인해 주세요.')
-        }
+      if (!sent) {
+        setError('등록 권한을 확인했습니다. 내용을 확인한 뒤 추가를 눌러 주세요.')
+        return
+      }
+      const href = canonicalHref(entry.href)
+      const byId = updated.entries.find((app) => app.id === entry.id)
+      const byUrl = updated.entries.find((app) => app.href === href)
+      if (byId && byId === byUrl && byId.title === entry.title && byId.description === entry.description) {
+        setSaved(byId)
+        closeDraft()
+      } else if (byId || byUrl) {
+        const duplicate = byId && byUrl ? '식별자와 주소가' : byId ? '식별자가' : '주소가'
+        setError('이미 사용하는 ' + duplicate + ' 있습니다. 다른 값을 입력해 주세요.')
       } else {
-        setError(error instanceof RequestError ? error.message : '계정 정보를 확인하지 못했습니다. 다시 시도해 주세요.')
+        setError(updated.revision !== catalog.revision
+          ? '다른 앱이 먼저 등록되어 목록을 갱신했습니다. 입력한 식별자와 주소로 다시 추가할 수 있습니다.'
+          : '현재 목록에 입력한 앱이 없습니다. 내용을 확인한 뒤 다시 추가해 주세요.')
       }
     }
-    finally { setBusy(false) }
+
+    async function checkResult() {
+      setPhase('등록 결과 확인 중')
+      reconcile(parseCatalog(await requestJson(endpoint, { signal: signal() })))
+    }
+
+    try {
+      if (loginRequired || sent) {
+        await checkResult()
+        return
+      }
+      setPhase('로그인 확인 중')
+      const session = await requestJson('/sso/user/api/session', { signal: signal() })
+      if (controller.signal.aborted) return
+      if (!isRecord(session) || !isRecord(session.profile) || session.profile.username !== 'cks'
+        || typeof session.csrfToken !== 'string' || !session.csrfToken) {
+        throw new RequestError(401, '등록 권한을 확인할 수 없습니다.')
+      }
+      setPhase('등록 요청 전송 중')
+      setPending(true)
+      sent = true
+      try {
+        const result = await requestJson(endpoint, {
+          method: 'POST', signal: signal(),
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrfToken, 'If-Match': catalog.revision },
+          body: JSON.stringify(entry),
+        })
+        reconcile(parseCatalog(result))
+      } catch (cause) {
+        if (controller.signal.aborted) return
+        if (cause instanceof RequestError && cause.status >= 400 && cause.status < 500 && cause.status !== 409) {
+          if (cause.status !== 401 && cause.status !== 403) setPending(false)
+          throw cause
+        }
+        await checkResult()
+      }
+    } catch (cause) {
+      if (controller.signal.aborted) return
+      if (cause instanceof RequestError && (cause.status === 401 || cause.status === 403)) {
+        setLoginRequired(true)
+        setError(sent
+          ? '앱 등록 여부를 확인하려면 등록 권한이 있는 계정으로 다시 로그인해 주세요.'
+          : '앱을 추가하려면 등록 권한이 있는 계정으로 다시 로그인해 주세요.')
+      } else {
+        setError(cause instanceof RequestError && cause.status >= 400 && cause.status < 500
+          ? cause.message : sent ? '등록됐을 수 있습니다. 결과를 다시 확인해 주세요.' : '로그인을 확인하지 못했습니다. 다시 시도해 주세요.')
+      }
+    } finally {
+      if (operation.current === controller) {
+        operation.current = null
+        setPhase(null)
+      }
+    }
   }
 
+  const field = (name: keyof Entry) => ({
+    name, value: draft[name], readOnly: !!phase || pending,
+    onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      setDraft({ ...draft, [name]: event.target.value })
+      setError('')
+    },
+  })
+  const canView = saved && (saved.href.startsWith('https://') || catalog.accessibleApplicationIds.includes(saved.id))
   return <div className="application-catalog">
-    <button type="button" className="application-add" onClick={() => { setError(''); dialog.current?.showModal() }} aria-label="앱 추가">＋ <span>앱 추가</span></button>
-    {saved && <p role="status">{saved}</p>}
-    <dialog ref={dialog} className="application-dialog" aria-labelledby="add-application-title" onCancel={(event) => { if (busy) event.preventDefault() }}>
-      <form onSubmit={submit}>
+    <button type="button" className="application-add" onClick={() => { setSaved(null); dialog.current?.showModal() }} aria-label="앱 추가">＋ <span>앱 추가</span></button>
+    {saved && <div className="application-receipt">
+      <p role="status">‘{saved.title}’({saved.id}) 등록을 확인했습니다.
+        {saved.href.startsWith('/') && ' 서비스 연결은 별도로 준비하고 사용자 관리에서 접근 권한을 배정해 주세요.'}
+      </p>
+      {canView && <button type="button" onClick={() => onView(saved.id)}>등록한 카드 보기</button>}
+    </div>}
+    <dialog ref={dialog} className="application-dialog" aria-labelledby="add-application-title"
+      onCancel={(event) => { event.preventDefault(); cancel() }}>
+      <form onSubmit={submit} autoComplete="off">
         <h2 id="add-application-title">앱 추가</h2>
-        <label>앱 이름<input name="title" autoFocus required maxLength={80} placeholder="Pongdang" /></label>
-        <label>식별자<input name="id" required maxLength={48} pattern="[a-z][a-z0-9\-]*" placeholder="my-app" /></label>
-        <label>URL<input name="href" required maxLength={2048} placeholder="/my-app/ 또는 https://example.com/" /></label>
-        <p>내부 앱은 /앱/ 주소로 등록하면 SSO 접근권한 목록에도 추가됩니다. 외부 HTTPS 주소는 링크로 등록됩니다.</p>
-        <label>설명<textarea name="description" maxLength={500} rows={3} /></label>
+        {!loginRequired && <>
+          <label>앱 이름<input {...field('title')} autoFocus required maxLength={80} placeholder="Pongdang" /></label>
+          <p>같은 이름도 등록할 수 있습니다. 경로나 식별자로 구분합니다.</p>
+          <label>식별자<input {...field('id')} required maxLength={48} pattern="[a-z][a-z0-9\-]*" placeholder="my-app" /></label>
+          <label>URL<input {...field('href')} required maxLength={2048} placeholder="/my-app/ 또는 https://example.com/" /></label>
+          <p>내부 앱은 /my-app/ 형태로 등록해 주세요. 실제 서비스 연결과 사용자별 권한 배정은 별도로 진행합니다. 외부 HTTPS 주소는 링크로만 등록됩니다.</p>
+          <label>설명<textarea {...field('description')} maxLength={500} rows={3} /></label>
+        </>}
         {error && <p role="alert">{error}</p>}
+        {loginRequired && <p>
+          <a href={loginHref()} target="_blank" rel="noopener noreferrer" tabIndex={0}>다시 로그인 (새 탭)</a>
+          {' '}후 이 창으로 돌아와 확인해 주세요. 입력한 내용은 이 창에서만 보관합니다.
+        </p>}
         <div className="application-dialog-actions">
-          <button type="button" disabled={busy} onClick={() => dialog.current?.close()}>취소</button>
-          <button type="submit" disabled={busy}>{busy ? '저장 중…' : '추가'}</button>
+          {phase && <p role="status">{phase}…</p>}
+          <button type="button" onClick={cancel}>{phase ? '대기 중단' : '취소'}</button>
+          <button type="submit" disabled={!!phase}>{loginRequired ? '로그인 후 확인' : pending ? '등록 결과 확인' : '추가'}</button>
         </div>
       </form>
     </dialog>

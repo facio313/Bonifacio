@@ -1,28 +1,24 @@
 /* Shared atoms + tiny utilities */
-import { useEffect, useRef } from 'react'
+import { useCallback } from 'react'
 import type { CSSProperties, ElementType, ReactNode } from 'react'
 
-export const useReveal = () => {
-  const ref = useRef<HTMLElement | null>(null)
-  useEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const io = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((e) => {
-          if (e.isIntersecting) {
-            el.classList.add('in')
-            io.unobserve(el)
-          }
-        })
-      },
-      { threshold: 0.12, rootMargin: '0px 0px -40px 0px' },
-    )
-    io.observe(el)
-    return () => io.disconnect()
-  }, [])
-  return ref
-}
+// The card node changes when entering or leaving edit mode. Observe each new
+// node separately and only hide content after observation is available.
+export const useReveal = () => useCallback((el: HTMLElement | null) => {
+  if (!el || typeof IntersectionObserver === 'undefined') return
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const observer = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return
+    el.classList.remove('reveal-pending')
+    observer.disconnect()
+  }, { rootMargin: '0px 0px -40px 0px' })
+  observer.observe(el)
+  el.classList.add('reveal-pending')
+  return () => {
+    observer.disconnect()
+    el.classList.remove('reveal-pending')
+  }
+}, [])
 
 interface RevealProps {
   children: ReactNode
@@ -89,6 +85,7 @@ export const Rule = ({ style }: { style?: CSSProperties }) => (
 // Arrow icon
 export const Arrow = ({ size = 14, rotate = 0 }: { size?: number; rotate?: number }) => (
   <svg
+    aria-hidden="true"
     width={size}
     height={size}
     viewBox="0 0 14 14"

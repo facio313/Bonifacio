@@ -36,11 +36,48 @@ test('catalog persists applications, enforces cks ownership, and authorizes actu
   try {
     await t.test('URL validation rejects executable, reserved, ambiguous and overlapping routes', () => {
       const entry = { id: 'sample', title: 'Sample', href: '/sample/', description: '' };
+      const multiline = '첫 줄\n' + '가'.repeat(496);
+      assert.equal(normalizeEntry({ ...entry, description: multiline.replace('\n', '\r\n') }).description, multiline);
+      assert.throws(() => normalizeEntry({ ...entry, description: multiline + '가' }), /500자/);
+      assert.throws(() => normalizeEntry({ ...entry, description: 'abc\x00def' }), /제어 문자/);
+      assert.throws(() => normalizeEntry({ ...entry, title: '앱\n이름' }), /제어 문자/);
       for (const href of ['javascript:alert(1)', '//evil.example/', '/sso/', '/api/', '/react/', '/wgang/', '/nested/path/', '/sample/?x=1', '/sample/../sso/', 'https://user:pass@example.com/', 'http://example.com/', '/sample\\evil/']) {
         assert.throws(() => normalizeEntry({ ...entry, href }), `accepted ${href}`);
       }
       assert.equal(normalizeEntry({ ...entry, href: 'https://bonifacio.work/sample/' }).href, '/sample/');
       assert.equal(normalizeEntry({ ...entry, href: 'https://example.com/docs' }).href, 'https://example.com/docs');
+    });
+    await t.test('UTF-8 identity bytes cross the broker once and names still match exactly', async () => {
+      const author = database.users.other;
+      const original = author.displayname;
+      try {
+        for (const name of ['Other', '김하늘', 'Renée', '佐藤 민']) {
+          author.displayname = name;
+          await writeFile(path, serializeUserDatabase(database));
+          const bytes = Buffer.from(name, 'utf8').toString('latin1');
+          const headers = { ...headersFor('other'), 'Remote-Name': bytes };
+          const response = { writeHead(status, values) {
+            assert.equal(status, 200);
+            assert.equal(values['remote-name'], bytes);
+            return { end() {} };
+          } };
+          await catalogAuthorize({ headers: { 'x-original-url': 'https://bonifacio.work/pongdang/' } }, response, {
+            store, identity, fetchAuth: async () => new Response(null, { headers }),
+          });
+          for (const api of ['user/api/session', 'admin/api/users', 'user/api/applications']) {
+            const result = await fetch(base + '/sso/' + api, { headers });
+            assert.equal(result.status, 200);
+            const data = await result.json();
+            if (data.actor || data.profile) assert.equal((data.actor ?? data.profile).displayName, name);
+          }
+        }
+        assert.equal((await fetch(endpoint, { headers: headersFor('other') })).status, 403);
+        const malformed = { ...headersFor('other'), 'Remote-Name': '\xc3(' };
+        assert.equal((await fetch(endpoint, { headers: malformed })).status, 401);
+      } finally {
+        author.displayname = original;
+        await writeFile(path, serializeUserDatabase(database));
+      }
     });
     await t.test('anonymous and forged requests cannot list or write the catalog', async () => {
       assert.equal((await fetch(endpoint)).status, 401);
@@ -54,7 +91,7 @@ test('catalog persists applications, enforces cks ownership, and authorizes actu
       assert.equal(initial.entries[0].id, 'pongdang');
       assert.equal(initial.role, 'chief-admin');
       assert.ok(initial.accessibleApplicationIds.includes('monitor'));
-      const entry = { id: 'sample', title: '새 앱', href: '/different-url/', description: '설명' };
+      const entry = { id: 'sample', title: '새 앱', href: '/different-url/', description: '설명\n둘째 줄' };
       async function post(name, revision = initial.revision) {
         const session = await fetch(`${base}/sso/user/api/session`, { headers: headersFor(name) });
         const token = (await session.json()).csrfToken;
@@ -138,6 +175,28 @@ test('catalog persists applications, enforces cks ownership, and authorizes actu
       database.users.member.disabled = true;
       await writeFile(path, serializeUserDatabase(database), { mode: 0o600 });
       await assert.rejects(authorize('member', '/pongdang/'));
+    });
+    await t.test('name-only edits keep disabled state and every runtime grant on the locked record', async () => {
+      const headers = headersFor('other');
+      const api = `${base}/sso/admin/api`;
+      const session = await fetch(`${api}/session`, { headers });
+      const assigned = structuredClone(database);
+      assigned.users.member.groups.push('access-sample');
+      await writeFile(path, serializeUserDatabase(assigned));
+      const list = await (await fetch(`${api}/users`, { headers })).json();
+      assert.ok(list.authorization.applications.some(({ id }) => id === 'sample'));
+      const member = list.users.find(({ username }) => username === 'member');
+      assert.deepEqual(member.applications, ['react', 'pongdang', 'sample']);
+      const response = await fetch(`${api}/users/member`, {
+        method: 'PATCH', headers: {
+          ...headers, Origin: 'https://bonifacio.work', 'Content-Type': 'application/json',
+          Cookie: session.headers.get('set-cookie').split(';')[0],
+          'X-CSRF-Token': (await session.json()).csrfToken, 'If-Match': list.revision,
+        }, body: JSON.stringify({ displayName: '수정한 이름' }),
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).user, { ...member, displayName: '수정한 이름' });
+      assert.deepEqual((await store.read()).users.member, { ...assigned.users.member, displayname: '수정한 이름' });
     });
     await t.test('read snapshots track database contents, file permissions and the current grant catalog', async () => {
       database.users.member.groups.push('access-sample');

@@ -112,6 +112,8 @@ input {
 }
 
 .page-heading > p:last-child {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
   max-width: 550px;
   margin: 18px 0 0;
   color: #555b55;
@@ -157,7 +159,7 @@ input {
 
 .section-number {
   margin: 0;
-  color: #737872;
+  color: #565b53;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.72rem;
 }
@@ -300,7 +302,10 @@ dd {
 .password-form {
   display: grid;
   gap: 8px;
-  margin-top: 24px;
+  margin: 24px 0 0;
+  min-width: 0;
+  border: none;
+  padding: 0;
 }
 
 .password-form label {
@@ -321,9 +326,9 @@ dd {
 }
 
 .form-hint {
-  margin: 3px 0 10px;
-  color: #686e68;
-  font-size: 0.76rem;
+  margin: 0;
+  color: #505650;
+  font-size: 0.88rem;
 }
 
 .password-form button {
@@ -418,3 +423,35 @@ input:focus-visible,
     scroll-behavior: auto !important;
   }
 }
+
+.message, .service-list li, .service-list a, .service-list span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.service-list a { gap: 10px; height: 100%; }
+.service-list a::after { flex: none; }
+.message p { margin: 0; }
+.message button, .message p + a, .message button + a {
+  display: inline-block;
+  margin: 8px 12px 0 0;
+}
+.message button {
+  min-height: 42px;
+  padding: 8px 12px;
+  color: inherit;
+  background: #fff;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.password-form:disabled { opacity: .7; }
+.password-form input { min-width: 0; }
+.password-form input[aria-invalid] { border: 2px solid #a12d2d; }
+.field-error, .length {
+  margin: 0;
+  font-size: .88rem;
+  color: #762020;
+  overflow-wrap: anywhere;
+}
+.length { color: #505650; text-align: right; }
+.length[data-over="true"] { color: #762020; font-weight: 700; }

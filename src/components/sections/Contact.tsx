@@ -1,12 +1,17 @@
 /* 04 — CONTACT section */
 import { Reveal, Arrow } from '../atoms'
 import { SectionRail } from '../Nav'
-import { EditableLink, EditableText, useEditableValue } from '../ContentEditor'
+import { EditableLink, EditableText, useContentEditMode, useEditableValue } from '../ContentEditor'
 
 const externalHref = (value: string, fallbackHost?: string) => {
   const trimmed = value.trim()
-  if (!trimmed) return '#'
-  if (trimmed === '#') return '#'
+  if (!trimmed || trimmed === '#' || /[\s\\]/.test(trimmed) || trimmed.startsWith('//')) return '#'
+  if (fallbackHost === 'www.linkedin.com/in') {
+    const profile = trimmed.replace(/^(?:https?:\/\/)?(?:www\.)?linkedin\.com\//i, '')
+    const username = profile.replace(/^(?:\/?in\/|@)/i, '').replace(/\/?(?:[?#].*)?$/, '')
+    if (!username || /[/@:]/.test(username) || /^(?:\.|%2e){1,2}$/i.test(username)) return '#'
+    return new URL('/in/' + username, 'https://www.linkedin.com').href
+  }
   if (trimmed.startsWith('/')) return trimmed
 
   const candidate = /^https?:\/\//i.test(trimmed)
@@ -20,13 +25,14 @@ const externalHref = (value: string, fallbackHost?: string) => {
   if (!candidate) return '#'
   try {
     const url = new URL(candidate)
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '#'
+    return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password ? url.href : '#'
   } catch {
     return '#'
   }
 }
 
 export const Contact = () => {
+  const editMode = useContentEditMode()
   const email = useEditableValue('contact.email', 'cks@bonifacio.work')
   const githubHref = useEditableValue('contact.links.github.href', 'https://github.com/facio313')
   const linkedInHref = useEditableValue('contact.links.linkedin.href', '#')
@@ -81,11 +87,11 @@ export const Contact = () => {
   ]
 
   return (
-    <section id="contact" className="section" data-screen-label="04 Contact" style={{ background: 'var(--ink)' }}>
+    <section id="contact" aria-labelledby="contact-title" className="section" data-screen-label="04 Contact" style={{ background: 'var(--ink)' }}>
       <SectionRail num="04" label="Contact" />
       <style>{`
         #contact .section-rail .num { color: var(--bg); }
-        #contact .section-rail .vrt { color: rgba(255,255,255,0.5); }
+        #contact .section-rail .vrt { color: rgba(255,255,255,0.7); }
         #contact .section-rail .tick { background: rgba(255,255,255,0.15); }
       `}</style>
 
@@ -94,7 +100,7 @@ export const Contact = () => {
           style={{
             fontFamily: 'var(--font-mono)',
             fontSize: 11,
-            color: 'rgba(255,255,255,0.5)',
+            color: 'rgba(255,255,255,0.7)',
             letterSpacing: '0.22em',
             textTransform: 'uppercase',
             display: 'inline-flex',
@@ -115,6 +121,7 @@ export const Contact = () => {
 
       <Reveal delay={120}>
         <h2
+          id="contact-title"
           style={{
             margin: 0,
             fontFamily: 'var(--font-display)',
@@ -159,7 +166,7 @@ export const Contact = () => {
           style={{
             marginTop: 48,
             display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
+            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
             gap: 56,
             alignItems: 'flex-end',
           }}
@@ -169,6 +176,7 @@ export const Contact = () => {
             className="cta"
             style={{
               display: 'inline-flex',
+              maxWidth: '100%',
               alignItems: 'center',
               gap: 14,
               padding: '20px 28px',
@@ -216,7 +224,7 @@ export const Contact = () => {
                   editingAs="div"
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: '96px 1fr auto',
+                    gridTemplateColumns: '96px minmax(0, 1fr) auto',
                     alignItems: 'center',
                     gap: 12,
                     padding: '16px 0',
@@ -229,7 +237,7 @@ export const Contact = () => {
                     style={{
                       fontFamily: 'var(--font-mono)',
                       fontSize: 11,
-                      color: 'rgba(255,255,255,0.5)',
+                      color: 'rgba(255,255,255,0.7)',
                       letterSpacing: '0.14em',
                       textTransform: 'uppercase',
                     }}
@@ -242,33 +250,36 @@ export const Contact = () => {
                     />
                   </span>
                   <span style={{ fontSize: 16, letterSpacing: '-0.01em' }}>
-                    <EditableText
+                    {!editMode && row.href === '#' ? '준비 중' : <EditableText
                       contentKey={row.valueKey}
                       label={`${row.defaultLabel} 링크 표시값`}
                       defaultValue={row.defaultValue}
                       as="span"
-                    />
+                    />}
                   </span>
-                  <span className="dark-arrow" style={{ color: 'rgba(255,255,255,0.5)' }}>
-                    {row.hrefKey && row.defaultHref !== null ? (
+                  <span className="dark-arrow" style={{ color: 'rgba(255,255,255,0.7)' }}>
+                    {editMode && row.hrefKey && row.defaultHref !== null ? (
                       <EditableText
                         contentKey={row.hrefKey}
                         label={`${row.defaultLabel} 링크 주소`}
                         defaultValue={row.defaultHref}
-                        render={() => <Arrow rotate={-45} />}
+                        render={() => row.href === '#' ? '주소 설정' : '주소 수정'}
+                        preview={(value) => {
+                          const href = externalHref(value, row.fallbackHost ?? undefined)
+                          return href === '#' ? null : href
+                        }}
                         validate={(value) => {
                           const trimmed = value.trim()
                           if (!trimmed) return '링크 주소를 입력하거나 비활성 상태를 뜻하는 #을 입력해 주세요.'
                           if (trimmed === '#') return null
                           if (/\s/.test(trimmed) || externalHref(trimmed, row.fallbackHost ?? undefined) === '#') {
+                            if (row.id === 'linkedin') return '사용자명, in/사용자명 또는 LinkedIn 프로필 주소를 입력해 주세요.'
                             return 'https:// 주소, /로 시작하는 경로, 또는 올바른 프로필 주소를 입력해 주세요.'
                           }
                           return null
                         }}
                       />
-                    ) : (
-                      <Arrow rotate={-45} />
-                    )}
+                    ) : row.href !== '#' && <Arrow rotate={-45} />}
                   </span>
                 </EditableLink>
               </li>
@@ -289,7 +300,7 @@ export const Contact = () => {
             alignItems: 'center',
             fontFamily: 'var(--font-mono)',
             fontSize: 11,
-            color: 'rgba(255,255,255,0.5)',
+            color: 'rgba(255,255,255,0.7)',
             letterSpacing: '0.14em',
             textTransform: 'uppercase',
             flexWrap: 'wrap',
@@ -313,9 +324,17 @@ export const Contact = () => {
 
       <style>{`
         .dark-row { transition: padding 0.4s cubic-bezier(0.2,0.7,0.2,1), color 0.3s; }
-        .dark-row:hover { padding-left: 14px !important; color: var(--accent) !important; }
-        .dark-row:hover .dark-arrow { color: var(--accent); transform: translateX(4px); }
+        #contact { overflow-wrap: anywhere; }
+        #contact .contact-grid > *, .dark-row > *, #contact .cta > span { min-width: 0; }
+        #contact .cta > svg { flex-shrink: 0; }
+        a.dark-row:hover { padding-left: 14px !important; color: var(--accent) !important; }
+        a.dark-row:hover .dark-arrow { color: var(--accent); transform: translateX(4px); }
         .dark-arrow { transition: transform 0.4s cubic-bezier(0.2,0.7,0.2,1); display: inline-block; }
+        @media (max-width: 520px) {
+          .dark-row { grid-template-columns: minmax(0, 1fr) auto !important; gap: 8px !important; }
+          .dark-row > :first-child { grid-column: 1 / -1; }
+          .dark-row > .dark-arrow { max-width: 6.5rem; }
+        }
       `}</style>
     </section>
   )

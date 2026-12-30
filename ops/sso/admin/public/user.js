@@ -1,207 +1,275 @@
-const state = {
-  csrfToken: '',
-  revision: '',
-};
+import {
+  accountRequest,
+  distinguishApplications,
+  hasText,
+  loginHref,
+  roleLabel,
+  validCatalog,
+  validProfile,
+} from './ui-model.js';
 
+const state = { username: '', revision: '' };
 const profileRoot = document.querySelector('#user-profile');
-const profileName = document.querySelector('#profile-name');
-const profileUsername = document.querySelector('#profile-username');
-const profileEmail = document.querySelector('#profile-email');
 const roleBadge = document.querySelector('#role-badge');
 const roleDescription = document.querySelector('#role-description');
 const serviceList = document.querySelector('#service-list');
 const adminLink = document.querySelector('#admin-link');
-const message = document.querySelector('#message');
+const sessionNotice = document.querySelector('#session-notice');
+const sessionStatus = document.querySelector('#session-status');
+const sessionLogin = document.querySelector('#session-login');
+const retrySession = document.querySelector('#retry-session');
+const passwordPanel = document.querySelector('#password-panel');
 const passwordForm = document.querySelector('#password-form');
+const passwordFields = document.querySelector('#password-fields');
 const passwordSubmit = document.querySelector('#password-submit');
+const passwordStatus = document.querySelector('#password-status');
+const passwordLogin = document.querySelector('#password-login');
+const retryPasswordSession = document.querySelector('#retry-password-session');
+const message = document.querySelector('#message');
+const currentField = document.querySelector('#current-password');
+const newField = document.querySelector('#new-password');
+const confirmField = document.querySelector('#confirm-password');
+const lengthHint = document.querySelector('#password-length');
 
-const ROLE_DETAILS = {
-  user: {
-    label: '일반 사용자',
-    description: '내게 허용된 서비스만 이용할 수 있는 계정입니다.',
-  },
-  admin: {
-    label: '관리자',
-    description: '일반 사용자 계정과 서비스 접근 권한을 관리할 수 있는 계정입니다.',
-  },
-  'chief-admin': {
-    label: '최고 관리자',
-    description: '모든 서비스와 관리자 계정을 관리할 수 있는 계정입니다.',
-  },
+const ROLE_DESCRIPTIONS = {
+  user: '내게 허용된 서비스만 이용할 수 있는 계정입니다.',
+  admin: '일반 사용자 계정과 서비스 접근 권한을 관리하고 일반 사용자의 임시 비밀번호를 재발급할 수 있습니다.',
+  'chief-admin': '모든 서비스와 관리자 계정을 관리할 수 있는 계정입니다.',
 };
 
-function showMessage(text, tone = 'success') {
-  message.textContent = text;
-  message.dataset.tone = tone;
-  message.hidden = false;
-  message.focus({ preventScroll: true });
-}
-
-async function readPayload(response) {
-  const contentType = response.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) return {};
-  return response.json().catch(() => ({}));
-}
-
-async function loadSession() {
-  const response = await fetch('/sso/user/api/session', {
-    cache: 'no-store',
-    credentials: 'same-origin',
-    headers: { Accept: 'application/json' },
-  });
-  const payload = await readPayload(response);
-  if (!response.ok) {
-    throw new Error(payload.message || `계정 정보를 불러오지 못했습니다. (${response.status})`);
-  }
-  if (!payload.profile || typeof payload.profile !== 'object') {
-    throw new Error('계정 정보 응답을 확인할 수 없습니다. 다시 로그인해 주세요.');
-  }
-  return payload;
+function loadSession() {
+  return accountRequest('/sso/user/api/session', (data) => (
+    validProfile(data.profile) && hasText(data.csrfToken) && hasText(data.revision)
+    && typeof data.canManageUsers === 'boolean' && validCatalog(data.applications)
+    && data.applications.every(({ href }) => typeof href === 'string' && /^\/[a-z][a-z0-9-]{0,47}\/$/.test(href))
+    && data.profile.applications.every((id) => data.applications.some((app) => app.id === id))
+  ));
 }
 
 function renderServices(profile, applications) {
-  const permittedIds = new Set(Array.isArray(profile.applications) ? profile.applications : []);
-  const catalog = Array.isArray(applications) ? applications : [];
+  const permittedIds = new Set(profile.applications);
   serviceList.replaceChildren();
-
-  const permittedApplications = catalog.filter((application) => (
-    application
-    && typeof application.id === 'string'
-    && typeof application.label === 'string'
-    && typeof application.href === 'string'
-    && /^\/[a-z][a-z0-9-]{0,47}\/$/.test(application.href)
-    && permittedIds.has(application.id)
-  ));
-
-  if (permittedApplications.length === 0) {
+  for (const application of distinguishApplications(applications)) {
+    if (!permittedIds.has(application.id)) continue;
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = application.href;
+    const name = document.createElement('span');
+    name.textContent = application.label;
+    link.append(name);
+    item.append(link);
+    serviceList.append(item);
+  }
+  if (!serviceList.childElementCount) {
     const empty = document.createElement('li');
     empty.className = 'service-placeholder';
     empty.textContent = '현재 이용하도록 지정된 서비스가 없습니다.';
     serviceList.append(empty);
-    return;
-  }
-
-  for (const application of permittedApplications) {
-    const item = document.createElement('li');
-    const link = document.createElement('a');
-    link.href = application.href;
-    link.textContent = application.label;
-    link.setAttribute('aria-label', `${application.label} 서비스로 이동`);
-    item.append(link);
-    serviceList.append(item);
   }
 }
 
 function renderProfile(payload) {
   const { profile } = payload;
-  const role = ROLE_DETAILS[profile.role] || {
-    label: '사용자',
-    description: '서비스 이용 범위는 계정에 지정된 권한을 따릅니다.',
-  };
-
-  profileName.textContent = profile.displayName || profile.username;
-  profileUsername.textContent = profile.username;
-  profileEmail.textContent = profile.email;
-  roleBadge.textContent = role.label;
-  roleDescription.textContent = role.description;
+  state.username = profile.username;
+  state.revision = payload.revision;
+  document.querySelector('#profile-name').textContent = profile.displayName;
+  document.querySelector('#profile-username').textContent = profile.username;
+  document.querySelector('#profile-email').textContent = profile.email;
+  roleBadge.textContent = roleLabel(profile.role);
+  roleDescription.textContent = ROLE_DESCRIPTIONS[profile.role];
   renderServices(profile, payload.applications);
-
   adminLink.hidden = payload.canManageUsers !== true;
-  profileRoot.setAttribute('aria-busy', 'false');
 }
 
-async function changePassword(currentPassword, newPassword, confirmPassword) {
-  const response = await fetch('/sso/user/api/account/password', {
-    method: 'POST',
-    cache: 'no-store',
-    credentials: 'same-origin',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': state.csrfToken,
-      'If-Match': state.revision,
-    },
-    body: JSON.stringify({ currentPassword, newPassword, confirmPassword }),
-  });
-  const payload = await readPayload(response);
-  if (!response.ok) {
-    const error = new Error(payload.message || `비밀번호를 변경하지 못했습니다. (${response.status})`);
-    error.status = response.status;
-    error.code = payload.error;
-    throw error;
+async function boot() {
+  retrySession.hidden = true;
+  sessionLogin.hidden = true;
+  sessionNotice.hidden = false;
+  sessionNotice.dataset.tone = 'pending';
+  sessionStatus.textContent = '계정 정보를 확인하고 있습니다.';
+  profileRoot.setAttribute('aria-busy', 'true');
+  try {
+    renderProfile(await loadSession());
+    sessionNotice.hidden = true;
+    passwordPanel.hidden = false;
+    passwordFields.disabled = false;
+  } catch (error) {
+    for (const field of profileRoot.querySelectorAll('dd')) field.textContent = '확인하지 못했습니다.';
+    roleBadge.textContent = '확인 실패';
+    roleDescription.textContent = '계정 권한을 확인하지 못했습니다.';
+    const item = document.createElement('li');
+    item.className = 'service-placeholder';
+    item.textContent = '서비스 목록을 불러오지 못했습니다.';
+    serviceList.replaceChildren(item);
+    sessionNotice.dataset.tone = 'error';
+    sessionStatus.textContent = error.message;
+    retrySession.hidden = false;
+    sessionLogin.hidden = !error.login;
+    sessionStatus.focus();
+  } finally {
+    profileRoot.hidden = false;
+    profileRoot.setAttribute('aria-busy', 'false');
   }
-  if (typeof payload.logoutUrl !== 'string' || typeof payload.revision !== 'string') {
-    throw new Error('비밀번호는 변경됐을 수 있지만 로그아웃 응답을 확인하지 못했습니다. 다시 로그인해 주세요.');
+}
+
+function showMessage(text, { login = false, retry = false } = {}) {
+  passwordStatus.textContent = text;
+  passwordLogin.hidden = !login;
+  retryPasswordSession.hidden = !retry;
+  message.dataset.tone = 'error';
+  message.hidden = false;
+  passwordStatus.focus();
+  message.scrollIntoView({ block: 'nearest' });
+}
+
+function countPassword() {
+  const length = Array.from(newField.value).length;
+  lengthHint.textContent = length > 128
+    ? `${length}자 입력 · ${length - 128}자 초과`
+    : `${length}자 입력 · ${128 - length}자 남음`;
+  lengthHint.dataset.over = String(length > 128);
+}
+
+function resetPassword() {
+  passwordForm.reset();
+  countPassword();
+}
+
+function setError(input, text = '') {
+  const error = document.querySelector(`#${input.id.replace('-password', '-error')}`);
+  error.textContent = text;
+  error.hidden = !text;
+  if (!text) {
+    input.removeAttribute('aria-invalid');
+    return;
   }
-  return payload;
+  input.setAttribute('aria-invalid', 'true');
+  input.focus();
+  error.scrollIntoView({ block: 'nearest' });
+}
+
+function validatePassword() {
+  const current = currentField.value;
+  const next = newField.value;
+  const length = Array.from(next).length;
+  if (!current) return setError(currentField, '현재 비밀번호를 입력하세요.');
+  if (Array.from(current).length > 128 || /[\u0000-\u001f\u007f]/.test(current)) {
+    return setError(currentField, '현재 비밀번호는 제어 문자 없이 128자 이하여야 합니다.');
+  }
+  if (current === next) return setError(newField, '현재 비밀번호와 다른 새 비밀번호를 입력하세요.');
+  if (length < 14 || length > 128 || /[\u0000-\u001f\u007f]/.test(next)
+    || !/[a-z]/.test(next) || !/[0-9]/.test(next) || !/[\p{P}\p{S}]/u.test(next)) {
+    return setError(newField, '14~128자에 영문 소문자, 숫자, 특수문자를 포함하세요. 제어 문자는 사용할 수 없습니다.');
+  }
+  if (next !== confirmField.value) return setError(confirmField, '새 비밀번호와 확인 입력이 일치하지 않습니다.');
+  return true;
+}
+
+function setPending(pending, label = '비밀번호 변경') {
+  passwordFields.disabled = pending;
+  passwordForm.setAttribute('aria-busy', String(pending));
+  passwordSubmit.textContent = label;
+}
+
+// Never submit a password if another account took over this browser session.
+async function confirmSession() {
+  const session = await loadSession();
+  if (session.profile.username !== state.username) {
+    throw Object.assign(new Error('로그인 계정이 바뀌었습니다. 본인 계정으로 다시 로그인해 주세요.'), { login: true });
+  }
+  return session;
+}
+
+function handleSessionFailure(error) {
+  if (error.login) resetPassword();
+  passwordFields.disabled = true;
+  showMessage(error.message, { login: error.login, retry: !error.login });
+}
+
+async function refreshPasswordSession() {
+  retryPasswordSession.hidden = true;
+  setPending(true, '계정 확인 중…');
+  try {
+    renderProfile(await confirmSession());
+    setPending(false);
+    showMessage('계정 정보를 갱신했습니다. 입력한 내용을 확인하고 다시 제출해 주세요.');
+  } catch (error) {
+    setPending(false);
+    handleSessionFailure(error);
+  }
 }
 
 passwordForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const data = new FormData(passwordForm);
-  const currentPassword = String(data.get('currentPassword') || '');
-  const newPassword = String(data.get('newPassword') || '');
-  const confirmPassword = String(data.get('confirmPassword') || '');
-
-  if (newPassword !== confirmPassword) {
-    showMessage('새 비밀번호와 확인 입력이 일치하지 않습니다.', 'error');
-    document.querySelector('#confirm-password').focus();
-    return;
-  }
-  if (currentPassword === newPassword) {
-    showMessage('현재 비밀번호와 다른 새 비밀번호를 입력하세요.', 'error');
-    document.querySelector('#new-password').focus();
-    return;
-  }
-  if (
-    Array.from(newPassword).length < 12
-    || !/[a-z]/.test(newPassword)
-    || !/[0-9]/.test(newPassword)
-    || !/[\p{P}\p{S}]/u.test(newPassword)
-  ) {
-    showMessage('새 비밀번호는 12자 이상이며 영문 소문자, 숫자, 특수문자를 모두 포함해야 합니다.', 'error');
-    document.querySelector('#new-password').focus();
-    return;
-  }
-
-  passwordSubmit.disabled = true;
+  if (passwordFields.disabled) return;
+  message.hidden = true;
+  if (!validatePassword()) return;
+  setPending(true, '계정 확인 중…');
+  let session;
   try {
-    const payload = await changePassword(currentPassword, newPassword, confirmPassword);
-    state.revision = payload.revision;
-    passwordForm.reset();
+    session = await confirmSession();
+  } catch (error) {
+    setPending(false);
+    handleSessionFailure(error);
+    return;
+  }
+  if (session.revision !== state.revision) {
+    renderProfile(session);
+    setPending(false);
+    showMessage('계정 정보가 변경되었습니다. 최신 정보를 확인하고 다시 제출해 주세요.');
+    return;
+  }
+  setPending(true, '비밀번호 변경 중…');
+  try {
+    const payload = await accountRequest('/sso/user/api/account/password', (result) => (
+      result.changed === true && hasText(result.revision) && hasText(result.logoutUrl)
+      && result.logoutUrl.startsWith('/sso/logout?')
+    ), {
+      method: 'POST',
+      csrfToken: session.csrfToken,
+      revision: state.revision,
+      body: {
+        currentPassword: currentField.value,
+        newPassword: newField.value,
+        confirmPassword: confirmField.value,
+      },
+    });
+    resetPassword();
     window.location.assign(payload.logoutUrl);
   } catch (error) {
-    if (error.code === 'stale_revision' || error.code === 'database_changed') {
-      try {
-        const payload = await loadSession();
-        state.csrfToken = payload.csrfToken;
-        state.revision = payload.revision;
-        renderProfile(payload);
-        passwordForm.reset();
-        showMessage('계정 변경 사항을 반영했습니다. 비밀번호를 다시 입력해 주세요.', 'error');
-      } catch (refreshError) {
-        showMessage(refreshError.message, 'error');
-      }
+    setPending(false);
+    if (error.code === 'stale_revision' || error.code === 'database_changed' || error.code === 'invalid_csrf') {
+      await refreshPasswordSession();
+    } else if (error.uncertain) {
+      resetPassword();
+      passwordFields.disabled = true;
+      showMessage('변경 결과를 확인하지 못했습니다. 다시 제출하지 말고 새 비밀번호로 로그인을 확인해 주세요.', { login: true });
+    } else if (error.login) {
+      handleSessionFailure(error);
+    } else if (error.code === 'current_password_invalid') {
+      setError(currentField, error.message);
+    } else if (error.code === 'invalid_password' || error.code === 'password_unchanged') {
+      setError(newField, error.message);
     } else {
-      showMessage(error.message, 'error');
+      showMessage(error.message);
     }
-  } finally {
-    passwordSubmit.disabled = false;
   }
 });
 
-async function boot() {
-  try {
-    const payload = await loadSession();
-    state.csrfToken = payload.csrfToken;
-    state.revision = payload.revision;
-    renderProfile(payload);
-    passwordSubmit.disabled = false;
-  } catch (error) {
-    profileRoot.setAttribute('aria-busy', 'false');
-    roleBadge.textContent = '확인 실패';
-    showMessage(error.message, 'error');
-  }
+for (const input of [currentField, newField, confirmField]) {
+  input.addEventListener('input', () => {
+    setError(input);
+    if (input === newField) {
+      countPassword();
+      setError(confirmField);
+    }
+  });
 }
-
-boot();
+retrySession.addEventListener('click', boot);
+retryPasswordSession.addEventListener('click', refreshPasswordSession);
+window.addEventListener('pagehide', resetPassword);
+sessionLogin.href = loginHref('/sso/user/');
+passwordLogin.href = loginHref('/sso/user/', true);
+countPassword();
+document.querySelector('#script-notice').hidden = true;
+void boot();

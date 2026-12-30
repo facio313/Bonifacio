@@ -4,10 +4,12 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
+import './content-editor.css'
 import type {
   AnchorHTMLAttributes,
   CSSProperties,
@@ -29,6 +31,7 @@ interface ActiveField {
   value: string
   multiline: boolean
   validate?: (value: string) => string | null
+  preview?: (value: string) => string | null
   returnFocus: HTMLElement | null
 }
 
@@ -37,62 +40,75 @@ interface ContentEditorContextValue {
   editMode: boolean
   overrides: ContentOverrides
   changedCount: number
-  storageAvailable: boolean
+  storageIssue: StorageIssue
   toggleEditMode: () => void
   openEditor: (field: ActiveField) => void
-  resetAll: () => void
+  resetAll: () => Promise<void>
 }
 
 const ContentEditorContext = createContext<ContentEditorContextValue | null>(null)
 
 const emptyOverrides = (): ContentOverrides => Object.create(null) as ContentOverrides
 
-const parseOverrides = (rawValue: string | null): ContentOverrides => {
-  if (!rawValue) return emptyOverrides()
-
-  try {
-    const parsed: unknown = JSON.parse(rawValue)
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return emptyOverrides()
-    }
-
-    const overrides = emptyOverrides()
-    Object.entries(parsed).forEach(([key, value]) => {
-      if (typeof value === 'string') overrides[key] = value
-    })
-    return overrides
-  } catch {
-    return emptyOverrides()
-  }
+type StorageIssue = null | 'corrupt' | 'unavailable' | 'busy' | 'cleanup'
+const storageMessages = {
+  corrupt: '이 브라우저의 수정 내용을 읽을 수 없어 원본을 그대로 보존했습니다. 도구에서 초기화한 후 저장할 수 있습니다.',
+  unavailable: '브라우저 저장소를 사용할 수 없습니다. 저장 공간과 설정을 확인한 뒤 다시 시도해 주세요.',
+  busy: '다른 탭에서 같은 문구를 저장 중입니다. 최신 문구를 확인하고 다시 시도해 주세요.',
+  cleanup: '기본값으로 복원했지만 이전 자료 일부가 이 브라우저에 남았습니다. 전체 복원으로 정리를 다시 시도해 주세요.',
 }
 
-const persistOverrides = (storageKey: string, overrides: ContentOverrides): boolean => {
-  if (typeof window === 'undefined') return false
-  try {
-    window.localStorage.setItem(storageKey, JSON.stringify(overrides))
-    return true
-  } catch {
-    return false
-  }
-}
-
-const readInitialContent = (storageKey: string): {
+const generationKey = '$generation'
+interface StoredContent {
   overrides: ContentOverrides
-  storageAvailable: boolean
-} => {
-  if (typeof window === 'undefined') {
-    return { overrides: emptyOverrides(), storageAvailable: false }
-  }
+  generation: string
+  issue: StorageIssue
+}
+function fieldKeys(storageKey: string) {
+  // Usernames never contain a colon. A prefix match cannot include a different account.
+  return Object.keys(window.localStorage).filter((key) => key.startsWith(storageKey + ':'))
+}
 
+// The legacy account JSON is a read-only baseline. A field overrides only its
+// own key. JSON null restores the default even when the baseline has a value.
+function readContent(storageKey: string): StoredContent {
+  const invalid: StoredContent = { overrides: emptyOverrides(), generation: '', issue: 'corrupt' }
   try {
-    const overrides = parseOverrides(window.localStorage.getItem(storageKey))
-    return {
-      overrides,
-      storageAvailable: persistOverrides(storageKey, overrides),
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? '{}')
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return invalid
+    const overrides = emptyOverrides()
+    let generation = 'initial'
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!key || typeof value !== 'string') return invalid
+      if (key === generationKey) {
+        if (!value || value.includes(':')) return invalid
+        generation = value
+      } else overrides[key] = value
     }
-  } catch {
-    return { overrides: emptyOverrides(), storageAvailable: false }
+
+    const prefix = storageKey + ':' + generation + ':'
+    for (const key of fieldKeys(storageKey)) {
+      if (!key.startsWith(prefix)) continue
+      const contentKey = key.slice(prefix.length)
+      const raw = window.localStorage.getItem(key)
+      if (raw === null) continue
+      const value: unknown = JSON.parse(raw)
+      if (!contentKey || (value !== null && typeof value !== 'string')) return invalid
+      if (value === null) delete overrides[contentKey]
+      else overrides[contentKey] = value
+    }
+    return { overrides, generation, issue: null }
+  } catch (error) {
+    return error instanceof SyntaxError ? invalid : { ...invalid, issue: 'unavailable' }
   }
+}
+
+function validateText(contentKey: string, value: string) {
+  if (!value.trim() && !contentKey.endsWith('.description')) return '표시할 문구를 입력해 주세요.'
+  if (contentKey === 'contact.email' && !/^[^\s@?:#<>/]+@[^\s@?:#<>/.]+(?:\.[^\s@?:#<>/.]+)+$/u.test(value.trim())) {
+    return '받는 사람의 이메일 주소를 입력해 주세요.'
+  }
+  return null
 }
 
 const hasOverride = (overrides: ContentOverrides, contentKey: string) =>
@@ -115,7 +131,8 @@ export function ContentEditorProvider({ children, eligible }: ContentEditorProvi
   const [verified, setEditorAuthorized] = useState(false)
   const [storageKey, setStorageKey] = useState<string | null>(null)
   const [overrides, setOverrides] = useState<ContentOverrides>(emptyOverrides)
-  const [storageAvailable, setStorageAvailable] = useState(false)
+  const [storageIssue, setStorageIssue] = useState<StorageIssue>(null)
+  const activeStorage = useRef<string | null>(null)
   const [editMode, setEditMode] = useState(false)
   const [activeField, setActiveField] = useState<ActiveField | null>(null)
 
@@ -128,7 +145,7 @@ export function ContentEditorProvider({ children, eligible }: ContentEditorProvi
       setEditMode(false)
       setActiveField(null)
       setOverrides(emptyOverrides())
-      setStorageAvailable(false)
+      setStorageIssue(null)
       return
     }
     if (typeof window === 'undefined') return undefined
@@ -155,9 +172,10 @@ export function ContentEditorProvider({ children, eligible }: ContentEditorProvi
         ) throw new Error('content editor authorization denied')
         if (controller.signal.aborted) return
         const verifiedStorageKey = `${CONTENT_STORAGE_PREFIX}.${payload.subject}`
-        const initialContent = readInitialContent(verifiedStorageKey)
+        const initialContent = readContent(verifiedStorageKey)
+        activeStorage.current = verifiedStorageKey
         setOverrides(initialContent.overrides)
-        setStorageAvailable(initialContent.storageAvailable)
+        setStorageIssue(initialContent.issue)
         setStorageKey(verifiedStorageKey)
         setEditorAuthorized(true)
       } catch (error) {
@@ -166,45 +184,31 @@ export function ContentEditorProvider({ children, eligible }: ContentEditorProvi
         setEditMode(false)
         setActiveField(null)
         setOverrides(emptyOverrides())
-        setStorageAvailable(false)
+        setStorageIssue(null)
         setStorageKey(null)
       }
     }
 
     void authorize()
-    return () => controller.abort()
+    return () => {
+      activeStorage.current = null
+      controller.abort()
+    }
   }, [eligible])
 
   useEffect(() => {
     if (!editorAuthorized || !storageKey || typeof window === 'undefined') return undefined
 
     const handleStorage = (event: StorageEvent) => {
-      if (event.key !== storageKey) return
-      setOverrides(parseOverrides(event.newValue))
-      setStorageAvailable(true)
+      if (event.key !== null && event.key !== storageKey && !event.key.startsWith(storageKey + ':')) return
+      const current = readContent(storageKey)
+      if (!current.issue) setOverrides(current.overrides)
+      setStorageIssue(current.issue)
     }
 
     window.addEventListener('storage', handleStorage)
     return () => window.removeEventListener('storage', handleStorage)
   }, [editorAuthorized, storageKey])
-
-  useEffect(() => {
-    if (!editMode || typeof document === 'undefined') return
-
-    const preventLinkNavigation = (event: MouseEvent) => {
-      const target = event.target
-      if (target instanceof Element && target.closest('a[href]')) {
-        event.preventDefault()
-      }
-    }
-
-    document.addEventListener('click', preventLinkNavigation, true)
-    document.addEventListener('auxclick', preventLinkNavigation, true)
-    return () => {
-      document.removeEventListener('click', preventLinkNavigation, true)
-      document.removeEventListener('auxclick', preventLinkNavigation, true)
-    }
-  }, [editMode])
 
   const toggleEditMode = useCallback(() => {
     if (!editorAuthorized) return
@@ -217,53 +221,80 @@ export function ContentEditorProvider({ children, eligible }: ContentEditorProvi
     setActiveField(field)
   }, [editorAuthorized])
 
-  const saveValue = useCallback(
-    (contentKey: string, defaultValue: string, nextValue: string) => {
-      if (!editorAuthorized || !storageKey) return false
-      const currentlyOverridden = hasOverride(overrides, contentKey)
-      let next = overrides
-
-      if (nextValue === defaultValue) {
-        if (currentlyOverridden) {
-          next = Object.assign(emptyOverrides(), overrides)
-          delete next[contentKey]
-        }
-      } else if (!currentlyOverridden || overrides[contentKey] !== nextValue) {
-        next = Object.assign(emptyOverrides(), overrides, { [contentKey]: nextValue })
+  // Re-read at commit. WebKit can still expose another tab's previous snapshot
+  // immediately after a lock is released, so never write unrelated fields.
+  const updateStorage = useCallback(async (field?: ActiveField, value?: string, expected?: string) => {
+    if (!editorAuthorized || !storageKey) return
+    const write = () => {
+      if (activeStorage.current !== storageKey) return
+      const current = readContent(storageKey)
+      if (current.issue && (field || current.issue !== 'corrupt')) {
+        setStorageIssue(current.issue)
+        return
       }
 
-      const persisted = persistOverrides(storageKey, next)
-      setStorageAvailable(persisted)
-      if (persisted) setOverrides(next)
-      return persisted
-    },
-    [editorAuthorized, overrides, storageKey],
-  )
-
-  const restoreValue = useCallback(
-    (contentKey: string) => {
-      if (!editorAuthorized || !storageKey) return false
-      if (!hasOverride(overrides, contentKey)) return true
-      const next = Object.assign(emptyOverrides(), overrides)
-      delete next[contentKey]
-      const persisted = persistOverrides(storageKey, next)
-      setStorageAvailable(persisted)
-      if (persisted) setOverrides(next)
-      return persisted
-    },
-    [editorAuthorized, overrides, storageKey],
-  )
-
-  const resetAll = useCallback(() => {
-    if (!editorAuthorized || !storageKey) return
-    const next = emptyOverrides()
-    const persisted = persistOverrides(storageKey, next)
-    setStorageAvailable(persisted)
-    if (persisted) {
-      setOverrides(next)
-      setActiveField(null)
+      const next = current.overrides
+      if (field) {
+        const latest = next[field.contentKey] ?? field.defaultValue
+        if (latest !== expected) {
+          setOverrides(next)
+          setStorageIssue(null)
+          return
+        }
+        const replacement = value === field.defaultValue ? null : value
+        const key = storageKey + ':' + current.generation + ':' + field.contentKey
+        window.localStorage.setItem(key, JSON.stringify(replacement))
+        if (replacement == null) delete next[field.contentKey]
+        else next[field.contentKey] = replacement
+        setOverrides(next)
+        setStorageIssue(null)
+        setActiveField(null)
+      } else {
+        const warning = current.issue === 'corrupt'
+          ? '읽을 수 없는 원본을 삭제하고 모든 문구를 초기화할까요? 이 작업은 되돌릴 수 없습니다.'
+          : '이 계정이 이 브라우저에서 수정한 문구 ' + Object.keys(next).length + '개를 모두 복원할까요?'
+        if (!window.confirm(warning)) return
+        // A single successful write retires all old keys. A failed write
+        // leaves the original JSON and all field values intact.
+        const retired = fieldKeys(storageKey)
+        window.localStorage.setItem(storageKey, JSON.stringify({ [generationKey]: crypto.randomUUID() }))
+        setOverrides(emptyOverrides())
+        setStorageIssue(null)
+        try {
+          for (const key of retired) window.localStorage.removeItem(key)
+        } catch {
+          setStorageIssue('cleanup')
+        }
+      }
+    }
+    const reportStorageError = () => {
+      if (activeStorage.current === storageKey) setStorageIssue('unavailable')
+    }
+    const commit = () => {
+      // Firefox reports uncaught errors from a Web Locks callback even when
+      // the caller handles the rejected request. Handle write failures here.
+      try {
+        write()
+      } catch {
+        reportStorageError()
+      }
+    }
+    try {
+      if (!navigator.locks) commit()
+      else if (!field) await navigator.locks.request(storageKey, commit)
+      else await navigator.locks.request(storageKey + ':' + field.contentKey, { ifAvailable: true }, async (lock) => {
+        if (!lock) {
+          if (activeStorage.current === storageKey) setStorageIssue('busy')
+          return
+        }
+        await navigator.locks.request(storageKey, { mode: 'shared' }, commit)
+      })
+    } catch {
+      reportStorageError()
     }
   }, [editorAuthorized, storageKey])
+
+  const resetAll = useCallback(() => updateStorage(), [updateStorage])
 
   const contextValue = useMemo<ContentEditorContextValue>(
     () => ({
@@ -271,12 +302,12 @@ export function ContentEditorProvider({ children, eligible }: ContentEditorProvi
       editMode: editorAuthorized && editMode,
       overrides: editorAuthorized ? overrides : emptyOverrides(),
       changedCount: editorAuthorized ? Object.keys(overrides).length : 0,
-      storageAvailable,
+      storageIssue,
       toggleEditMode,
       openEditor,
       resetAll,
     }),
-    [editorAuthorized, editMode, openEditor, overrides, resetAll, storageAvailable, toggleEditMode],
+    [editorAuthorized, editMode, openEditor, overrides, resetAll, storageIssue, toggleEditMode],
   )
 
   return (
@@ -287,14 +318,7 @@ export function ContentEditorProvider({ children, eligible }: ContentEditorProvi
           key={activeField.contentKey}
           field={activeField}
           onCancel={() => setActiveField(null)}
-          onRestore={() => {
-            if (restoreValue(activeField.contentKey)) setActiveField(null)
-          }}
-          onSave={(nextValue) => {
-            if (saveValue(activeField.contentKey, activeField.defaultValue, nextValue)) {
-              setActiveField(null)
-            }
-          }}
+          onSave={(nextValue, expected) => updateStorage(activeField, nextValue, expected)}
         />
       ) : null}
     </ContentEditorContext.Provider>
@@ -302,14 +326,11 @@ export function ContentEditorProvider({ children, eligible }: ContentEditorProvi
 }
 
 const toolbarStyle: CSSProperties = {
-  position: 'fixed',
-  right: 20,
-  bottom: 20,
   zIndex: 40,
   display: 'grid',
   gap: 10,
-  width: 'min(290px, calc(100vw - 32px))',
-  padding: 14,
+  width: 'fit-content',
+  maxWidth: 'calc(100vw - 32px)',
   border: '1px solid rgba(20, 20, 20, 0.18)',
   borderRadius: 14,
   background: 'rgba(255, 255, 255, 0.96)',
@@ -334,135 +355,50 @@ const toolbarButtonStyle: CSSProperties = {
 }
 
 export function ContentEditorToolbar() {
-  const {
-    changedCount,
-    editorAuthorized,
-    editMode,
-    resetAll,
-    storageAvailable,
-    toggleEditMode,
-  } = useContentEditor()
-
+  const { changedCount, editorAuthorized, editMode, resetAll, storageIssue, toggleEditMode } = useContentEditor()
+  const [expanded, setExpanded] = useState(false)
   if (!editorAuthorized) return null
-
-  const handleResetAll = () => {
-    if (changedCount === 0 || typeof window === 'undefined') return
-    const confirmed = window.confirm(
-      `수정한 텍스트 ${changedCount}개를 모두 기본값으로 되돌릴까요?`,
-    )
-    if (confirmed) resetAll()
-  }
-
-  if (!editMode) {
-    return (
-      <aside
-        className="content-editor-toolbar"
-        style={{
-          ...toolbarStyle,
-          display: 'block',
-          width: 'auto',
-          padding: 0,
-          borderRadius: 999,
-        }}
-        aria-label="페이지 텍스트 편집 도구"
-      >
-        <button
-          className="content-editor-toolbar__toggle"
-          type="button"
-          aria-pressed="false"
-          onClick={toggleEditMode}
-          style={{
-            ...toolbarButtonStyle,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 9,
-            minHeight: 44,
-            paddingInline: 16,
-            border: 0,
-            borderRadius: 999,
-          }}
-        >
-          <span aria-hidden="true">✎</span>
-          <span>텍스트 수정</span>
-          {changedCount > 0 ? (
-            <span
-              className="content-editor-toolbar__count"
-              aria-label={`변경 ${changedCount}개`}
-              style={{
-                minWidth: 20,
-                padding: '1px 6px',
-                borderRadius: 999,
-                background: '#fff',
-                color: '#171717',
-                fontSize: 11,
-              }}
-            >
-              {changedCount}
-            </span>
-          ) : null}
-        </button>
-      </aside>
-    )
-  }
+  const corrupt = storageIssue === 'corrupt'
+  const showNotice = !!storageIssue || (editMode && expanded)
 
   return (
     <aside
-      className="content-editor-toolbar content-editor-toolbar--active"
-      style={toolbarStyle}
+      className={'content-editor-toolbar' + (editMode ? ' content-editor-toolbar--active' : '')}
+      style={{ ...toolbarStyle, padding: editMode || showNotice ? 6 : 0 }}
       aria-label="페이지 텍스트 편집 도구"
     >
-      <div
-        className="content-editor-toolbar__heading"
-        style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}
-      >
-        <strong style={{ fontSize: 15 }}>텍스트 수정</strong>
-        <span className="content-editor-toolbar__count" aria-live="polite">
-          변경 {changedCount}개
-        </span>
-      </div>
-
-      <p className="content-editor-toolbar__notice" style={{ margin: 0, color: '#575757' }}>
-        수정할 문구나 옆의 연필을 누르세요.
-        <br />
-        수정 내용은 이 브라우저에만 자동 저장됩니다.
-      </p>
-
-      {!storageAvailable ? (
-        <p
-          className="content-editor-toolbar__storage-error"
-          role="alert"
-          style={{ margin: 0, color: '#a32121', fontWeight: 650 }}
-        >
-          브라우저 저장소를 사용할 수 없어 새로고침하면 변경 내용이 사라집니다.
-        </p>
-      ) : null}
-
-      <div className="content-editor-toolbar__actions" style={{ display: 'flex', gap: 8 }}>
+      <div className="content-editor-toolbar__actions">
         <button
           className="content-editor-toolbar__toggle"
           type="button"
           aria-pressed={editMode}
-          onClick={toggleEditMode}
-          style={{ ...toolbarButtonStyle, flex: 1 }}
-        >
-          {editMode ? '수정 끝내기' : '수정 시작'}
-        </button>
-        <button
-          className="content-editor-toolbar__reset"
-          type="button"
-          disabled={changedCount === 0}
-          onClick={handleResetAll}
-          style={{
-            ...toolbarButtonStyle,
-            background: '#fff',
-            color: '#171717',
-            cursor: changedCount === 0 ? 'not-allowed' : 'pointer',
-            opacity: changedCount === 0 ? 0.45 : 1,
+          onClick={(event) => {
+            event.currentTarget.focus({ preventScroll: true })
+            setExpanded(false)
+            toggleEditMode()
           }}
+          style={{ ...toolbarButtonStyle, minHeight: 44 }}
         >
-          전체 복원
+          {editMode ? '수정 끝내기' : '텍스트 수정'}
         </button>
+        {editMode && <>
+          <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? '안내 접기' : '저장 안내'}
+          </button>
+          <button
+            className="content-editor-toolbar__reset"
+            type="button"
+            disabled={!corrupt && storageIssue !== 'cleanup' && !changedCount}
+            onClick={resetAll}
+          >
+            {corrupt ? '초기화' : '전체 복원'}
+          </button>
+        </>}
       </div>
+      {showNotice && <div className="content-editor-toolbar__notice">
+        {expanded && <p>문구나 연필을 누른 뒤 저장하면 이 브라우저에서 이 계정에만 적용됩니다. 변경 {changedCount}개</p>}
+        {storageIssue && <p role="alert">{storageMessages[storageIssue]}</p>}
+      </div>}
     </aside>
   )
 }
@@ -473,7 +409,8 @@ export function useContentOverrides(): Readonly<ContentOverrides> {
 
 export function useEditableValue(contentKey: string, defaultValue: string): string {
   const { overrides } = useContentEditor()
-  return hasOverride(overrides, contentKey) ? overrides[contentKey] : defaultValue
+  const value = overrides[contentKey]
+  return value !== undefined && !validateText(contentKey, value) ? value : defaultValue
 }
 
 export function useContentEditMode(): boolean {
@@ -490,7 +427,7 @@ export function EditableLink({
   ...linkProps
 }: EditableLinkProps) {
   const editMode = useContentEditMode()
-  if (!editMode) return <a {...linkProps}>{children}</a>
+  if (!editMode && linkProps.href && linkProps.href !== '#') return <a tabIndex={0} {...linkProps}>{children}</a>
 
   const {
     'aria-label': ariaLabel,
@@ -541,6 +478,7 @@ export interface EditableTextProps {
   style?: CSSProperties
   render?: (value: string) => ReactNode
   validate?: (value: string) => string | null
+  preview?: (value: string) => string | null
 }
 
 const pencilStyle: CSSProperties = {
@@ -572,6 +510,7 @@ export function EditableText({
   style,
   render,
   validate,
+  preview,
 }: EditableTextProps) {
   const { editMode, openEditor, overrides } = useContentEditor()
   const value = useEditableValue(contentKey, defaultValue)
@@ -585,6 +524,7 @@ export function EditableText({
       value,
       multiline,
       validate,
+      preview,
       returnFocus,
     })
   }
@@ -636,7 +576,15 @@ export function EditableText({
       data-content-modified={modified ? 'true' : undefined}
       role={editMode ? 'button' : undefined}
       tabIndex={editMode ? 0 : undefined}
-      aria-label={editMode ? `${label} 수정` : undefined}
+      aria-label={editMode && !value ? `${label} 수정` : undefined}
+      aria-description={editMode ? `${label} 수정` : undefined}
+      onFocus={editMode ? (event: React.FocusEvent<HTMLElement>) => {
+        if (!event.currentTarget.matches(':focus-visible')) return
+        const toolbar = document.querySelector('.content-editor-toolbar')
+        if (toolbar && event.currentTarget.getBoundingClientRect().top <= toolbar.getBoundingClientRect().bottom) {
+          event.currentTarget.scrollIntoView({ block: 'center', behavior: 'instant' })
+        }
+      } : undefined}
       onClickCapture={handleClickCapture}
       onAuxClickCapture={handleAuxClickCapture}
       onKeyDownCapture={handleKeyDownCapture}
@@ -658,8 +606,7 @@ export function EditableText({
 interface ContentEditorDialogProps {
   field: ActiveField
   onCancel: () => void
-  onRestore: () => void
-  onSave: (value: string) => void
+  onSave: (value: string, expected: string) => Promise<void>
 }
 
 const dialogStyle: CSSProperties = {
@@ -691,21 +638,26 @@ const fieldStyle: CSSProperties = {
 function ContentEditorDialog({
   field,
   onCancel,
-  onRestore,
   onSave,
 }: ContentEditorDialogProps) {
-  const { storageAvailable } = useContentEditor()
+  const { storageIssue, overrides } = useContentEditor()
   const dialogRef = useRef<HTMLDialogElement | null>(null)
   const editorRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
   const [draft, setDraft] = useState(field.value)
   const [validationError, setValidationError] = useState<string | null>(null)
+  const [copyStatus, setCopyStatus] = useState('')
+  const [saving, setSaving] = useState(false)
+  const composing = useRef(false)
+  const latest = overrides[field.contentKey] ?? field.defaultValue
+  const conflict = latest !== field.value
+  const preview = field.preview?.(draft)
   const cancelRef = useRef(onCancel)
   cancelRef.current = onCancel
   const titleId = useId()
   const descriptionId = useId()
   const inputId = useId()
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current
     if (!dialog) return
 
@@ -751,37 +703,53 @@ function ContentEditorDialog({
       dialog.addEventListener('keydown', fallbackKeyDown)
     }
 
-    const focusTimer = window.setTimeout(() => {
-      editorRef.current?.focus()
-      editorRef.current?.select()
-    }, 0)
+    editorRef.current?.focus()
+    editorRef.current?.select()
 
     return () => {
-      window.clearTimeout(focusTimer)
       if (dialog.open) dialog.close()
       if (fallbackKeyDown) dialog.removeEventListener('keydown', fallbackKeyDown)
       fallbackSiblings.forEach(({ element, inert }) => {
         element.inert = inert
       })
-      window.setTimeout(() => {
-        if (field.returnFocus?.isConnected) field.returnFocus.focus()
-      }, 0)
+      // Restore focus before the next keyboard action can select another field.
+      if (field.returnFocus?.isConnected) field.returnFocus.focus()
     }
   }, [field.returnFocus])
 
   const handleEditorKeyDown = (
     event: ReactKeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
   ) => {
+    if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
       event.preventDefault()
       submitDraft()
     }
   }
 
-  const submitDraft = () => {
-    const nextError = field.validate?.(draft) ?? null
+  const submitDraft = async (action: 'save' | 'restore' | 'overwrite' = 'save') => {
+    if (saving || composing.current || (conflict && action !== 'overwrite')) return
+    const value = action === 'restore' ? field.defaultValue : draft.trim()
+    const nextError = validateText(field.contentKey, value) ?? field.validate?.(value) ?? null
     setValidationError(nextError)
-    if (!nextError) onSave(draft)
+    if (nextError) {
+      editorRef.current?.focus()
+      return
+    }
+    setSaving(true)
+    try { await onSave(value, latest) }
+    finally { setSaving(false) }
+  }
+
+  const copyDraft = async () => {
+    try {
+      await navigator.clipboard.writeText(draft)
+      setCopyStatus('입력한 문구를 복사했습니다.')
+    } catch {
+      editorRef.current?.focus()
+      editorRef.current?.select()
+      setCopyStatus('선택한 문구를 직접 복사해 주세요.')
+    }
   }
 
   return (
@@ -793,12 +761,14 @@ function ContentEditorDialog({
       aria-describedby={descriptionId}
       onCancel={(event) => {
         event.preventDefault()
-        onCancel()
+        if (!saving) onCancel()
       }}
     >
       <form
         className="content-editor-dialog__form"
         method="dialog"
+        onCompositionStart={() => { composing.current = true }}
+        onCompositionEnd={() => { composing.current = false }}
         onSubmit={(event) => {
           event.preventDefault()
           submitDraft()
@@ -811,17 +781,16 @@ function ContentEditorDialog({
           </h2>
           <p
             id={descriptionId}
-            role={storageAvailable ? undefined : 'alert'}
+            role={storageIssue ? 'alert' : undefined}
             style={{
               margin: '6px 0 0',
-              color: storageAvailable ? '#626262' : '#a32121',
+              color: storageIssue ? '#a32121' : '#626262',
               fontSize: 13,
-              fontWeight: storageAvailable ? 400 : 650,
+              fontWeight: storageIssue ? 650 : 400,
             }}
           >
-            {storageAvailable
-              ? '저장하면 이 브라우저에만 자동 저장됩니다. Ctrl/Cmd + Enter로 저장할 수 있습니다.'
-              : '브라우저 저장소를 사용할 수 없어 저장할 수 없습니다. 설정을 확인한 뒤 다시 시도해 주세요.'}
+            {storageIssue ? storageMessages[storageIssue]
+              : '저장 버튼 또는 Ctrl/Cmd + Enter로 저장하면 이 브라우저에서 이 계정에만 적용됩니다.'}
           </p>
         </div>
 
@@ -834,12 +803,14 @@ function ContentEditorDialog({
               ref={editorRef as React.RefObject<HTMLTextAreaElement | null>}
               id={inputId}
               value={draft}
+              readOnly={saving}
               rows={7}
               aria-invalid={validationError ? 'true' : undefined}
               aria-describedby={validationError ? `${inputId}-error` : undefined}
               onChange={(event) => {
                 setDraft(event.target.value)
                 setValidationError(null)
+                setCopyStatus('')
               }}
               onKeyDown={handleEditorKeyDown}
               style={{ ...fieldStyle, resize: 'vertical' }}
@@ -850,32 +821,48 @@ function ContentEditorDialog({
               id={inputId}
               type="text"
               value={draft}
+              readOnly={saving}
               aria-invalid={validationError ? 'true' : undefined}
               aria-describedby={validationError ? `${inputId}-error` : undefined}
               onChange={(event) => {
                 setDraft(event.target.value)
                 setValidationError(null)
+                setCopyStatus('')
               }}
               onKeyDown={handleEditorKeyDown}
               style={fieldStyle}
             />
           )}
+          {preview && <p className="content-editor-preview">연결 주소 <strong>{preview}</strong></p>}
           {validationError ? (
             <p id={`${inputId}-error`} role="alert" style={{ margin: 0, color: '#a32121', fontSize: 13 }}>
               {validationError}
             </p>
           ) : null}
+          {conflict && <div role="alert" className="content-editor-conflict">
+            다른 탭에서 같은 문구를 수정했습니다. 입력한 내용과 비교한 뒤 선택해 주세요.
+            <strong>다른 탭에 저장된 문구</strong>
+            <span>{latest || '(빈 문구)'}</span>
+            <div>
+              <button type="button" onClick={() => submitDraft('overwrite')}
+                disabled={saving || storageIssue === 'corrupt'} style={toolbarButtonStyle}>내 입력으로 덮어쓰기</button>
+            </div>
+          </div>}
+          {storageIssue && <div>
+            <button type="button" onClick={copyDraft} style={toolbarButtonStyle}>입력 복사</button>
+            <p role="status">{copyStatus}</p>
+          </div>}
         </div>
 
         <div
           className="content-editor-dialog__actions"
           style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}
         >
-          <button
+          {!conflict && <button
             className="content-editor-dialog__restore"
             type="button"
-            onClick={onRestore}
-            disabled={field.value === field.defaultValue}
+            onClick={() => submitDraft('restore')}
+            disabled={saving || field.value === field.defaultValue || storageIssue === 'corrupt'}
             style={{
               ...toolbarButtonStyle,
               marginRight: 'auto',
@@ -886,22 +873,24 @@ function ContentEditorDialog({
             }}
           >
             기본값으로 복원
-          </button>
+          </button>}
           <button
             className="content-editor-dialog__cancel"
             type="button"
+            disabled={saving}
             onClick={onCancel}
             style={{ ...toolbarButtonStyle, background: '#fff', color: '#171717' }}
           >
-            취소
+            {conflict ? '다른 탭 값 유지' : '취소'}
           </button>
-          <button
+          {!conflict && <button
             className="content-editor-dialog__save"
             type="submit"
+            disabled={saving || storageIssue === 'corrupt'}
             style={toolbarButtonStyle}
           >
-            저장
-          </button>
+            {storageIssue ? '다시 저장' : '저장'}
+          </button>}
         </div>
       </form>
     </dialog>

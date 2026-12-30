@@ -40,6 +40,7 @@ import {
   publicUser,
   publicUsers,
   refreshApplications,
+  userRecord,
   verifyPassword,
 } from './lib.mjs';
 
@@ -87,6 +88,15 @@ function header(request, name) {
   return Array.isArray(value) ? value[0] : value ?? '';
 }
 
+// Node exposes HTTP header octets as Latin-1. Authelia sends UTF-8 through
+// Nginx. Decode once for comparison only, never repair invalid identity bytes.
+const identityText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+function identityHeader(request, name) {
+  const raw = header(request, name);
+  if (/[^\x00-\xff]/.test(raw)) throw new TypeError('Invalid header bytes');
+  return identityText.decode(Buffer.from(raw, 'latin1'));
+}
+
 export function identity(request) {
   const invalidIdentity = () => new AdminError(
     401,
@@ -103,8 +113,13 @@ export function identity(request) {
   let groups;
   try {
     username = normalizeUsername(rawUsername);
-    displayName = normalizeDisplayName(header(request, 'remote-name'));
-    email = normalizeEmail(header(request, 'remote-email'));
+    const rawName = identityHeader(request, 'remote-name');
+    const rawEmail = identityHeader(request, 'remote-email');
+    displayName = normalizeDisplayName(rawName);
+    email = normalizeEmail(rawEmail);
+    if (username !== rawUsername || displayName !== rawName || email !== rawEmail) {
+      throw invalidIdentity();
+    }
     const rawGroups = header(request, 'remote-groups');
     groups = assignmentFromWireGroups(rawGroups.split(','), {
       status: 401,
@@ -114,13 +129,6 @@ export function identity(request) {
     if (rawGroups !== groups.wireGroups.join(',')) throw invalidIdentity();
   } catch (error) {
     if (error instanceof AdminError && error.code === 'invalid_identity') throw error;
-    throw invalidIdentity();
-  }
-  if (
-    username !== rawUsername
-    || displayName !== header(request, 'remote-name')
-    || email !== header(request, 'remote-email')
-  ) {
     throw invalidIdentity();
   }
   return {
@@ -378,6 +386,10 @@ async function serveStatic(response, filename) {
   response.end(body);
 }
 
+function adminAuthorization() {
+  return { roles: ROLE_NAMES, applications: APPLICATIONS, chiefAdminRole: CHIEF_ADMIN_ROLE };
+}
+
 async function handleAdminApi(request, response, url, dependencies) {
   requireTrustedEdge(request, dependencies.edgeSecret);
   const actor = identity(request);
@@ -395,11 +407,7 @@ async function handleAdminApi(request, response, url, dependencies) {
       {
         actor,
         csrfToken,
-        authorization: {
-          roles: ROLE_NAMES,
-          applications: APPLICATIONS,
-          chiefAdminRole: CHIEF_ADMIN_ROLE,
-        },
+        authorization: adminAuthorization(),
       },
       {
         'Set-Cookie': `${ADMIN_CSRF_COOKIE}=${encodeURIComponent(csrfToken)}; Path=${ADMIN_BASE}/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600`,
@@ -410,6 +418,8 @@ async function handleAdminApi(request, response, url, dependencies) {
   if (request.method === 'GET' && url.pathname === `${ADMIN_BASE}/api/users`) {
     sendJson(response, 200, {
       users: publicUsers(authorized.database),
+      actor,
+      authorization: adminAuthorization(),
       revision: authorized.revision,
     });
     return;
@@ -426,8 +436,7 @@ async function handleAdminApi(request, response, url, dependencies) {
     const role = normalizeRole(body.role);
     const applications = normalizeApplications(body.applications, role);
     const groups = groupsForAssignment(role, applications);
-    let credential;
-    await dependencies.store.mutate({
+    const { result, revision } = await dependencies.store.mutate({
       actor: actor.username,
       action: 'create_user',
       target: username,
@@ -435,11 +444,11 @@ async function handleAdminApi(request, response, url, dependencies) {
       transform: async (database) => {
         assertAuthorizedAdmin(database, actor);
         assertAdminMayCreate(database, actor, role);
-        if (database.users[username]) throw new AdminError(409, 'username_exists', '이미 사용 중인 아이디입니다.');
+        if (userRecord(database, username)) throw new AdminError(409, 'username_exists', '이미 사용 중인 아이디입니다.');
         if (Object.values(database.users).some((user) => user.email === email)) {
           throw new AdminError(409, 'email_exists', '이미 사용 중인 이메일입니다.');
         }
-        credential = await dependencies.generateCredential();
+        const credential = await dependencies.generateCredential();
         database.users[username] = {
           disabled: false,
           displayname: displayName,
@@ -447,15 +456,10 @@ async function handleAdminApi(request, response, url, dependencies) {
           email,
           groups,
         };
+        return { user: publicUser(database, username), temporaryPassword: credential.password };
       },
     });
-    if (!credential) throw new AdminError(500, 'hash_failed', '임시 비밀번호를 만들 수 없습니다.');
-    const current = await dependencies.store.readVersioned();
-    sendJson(response, 201, {
-      user: publicUsers(current.database).find((user) => user.username === username),
-      temporaryPassword: credential.password,
-      revision: current.revision,
-    });
+    sendJson(response, 201, { ...result, revision });
     return;
   }
 
@@ -466,36 +470,31 @@ async function handleAdminApi(request, response, url, dependencies) {
     const expectedRevision = requiredRevision(request);
     const username = userMatch[1];
     const body = await jsonBody(request);
-    requireExactBody(body, ['displayName', 'role', 'applications', 'disabled']);
-    const displayName = normalizeDisplayName(body.displayName);
-    const role = normalizeRole(body.role);
-    const applications = normalizeApplications(body.applications, role);
-    const groups = groupsForAssignment(role, applications);
-    const disabled = requireBoolean(body.disabled, '로그인 비활성화');
-    await dependencies.store.mutate({
+    const nameOnly = Object.keys(body).length === 1;
+    requireExactBody(body, nameOnly ? ['displayName'] : ['displayName', 'role', 'applications', 'disabled']);
+    const patch = { displayname: normalizeDisplayName(body.displayName) };
+    if (!nameOnly) {
+      const role = normalizeRole(body.role);
+      const applications = normalizeApplications(body.applications, role);
+      patch.groups = groupsForAssignment(role, applications);
+      patch.disabled = requireBoolean(body.disabled, '로그인 비활성화');
+    }
+    const { result: user, revision } = await dependencies.store.mutate({
       actor: actor.username,
       action: 'update_user',
       target: username,
       expectedRevision,
       transform: async (database) => {
         assertAuthorizedAdmin(database, actor);
-        const current = database.users[username];
+        const current = userRecord(database, username);
         if (!current) throw new AdminError(404, 'user_not_found', '사용자를 찾을 수 없습니다.');
-        const next = {
-          ...current,
-          displayname: displayName,
-          disabled,
-          groups,
-        };
+        const next = { ...current, ...patch };
         assertAdminMutationAllowed(database, actor, username, next);
         database.users[username] = next;
+        return publicUser(database, username);
       },
     });
-    const current = await dependencies.store.readVersioned();
-    sendJson(response, 200, {
-      user: publicUsers(current.database).find((user) => user.username === username),
-      revision: current.revision,
-    });
+    sendJson(response, 200, { user, revision });
     return;
   }
 
@@ -507,17 +506,8 @@ async function handleAdminApi(request, response, url, dependencies) {
     const username = resetMatch[1];
     assertAdminMayResetPassword(authorized.database, actor, username);
     const body = await jsonBody(request);
-    requireExactBody(body, ['newPassword', 'confirmPassword']);
-    const newPassword = normalizeChosenPassword(body.newPassword);
-    const confirmPassword = normalizeChosenPassword(body.confirmPassword, '새 비밀번호 확인');
-    if (newPassword !== confirmPassword) {
-      throw new AdminError(
-        400,
-        'password_confirmation_mismatch',
-        '새 비밀번호 확인이 일치하지 않습니다.',
-      );
-    }
-    await dependencies.store.mutate({
+    requireExactBody(body, []);
+    const { result, revision } = await dependencies.store.mutate({
       actor: actor.username,
       action: 'reset_password',
       target: username,
@@ -525,14 +515,12 @@ async function handleAdminApi(request, response, url, dependencies) {
       transform: async (database) => {
         assertAuthorizedAdmin(database, actor);
         assertAdminMayResetPassword(database, actor, username);
-        const user = database.users[username];
-        user.password = await dependencies.hashCredential(newPassword);
+        const credential = await dependencies.generateCredential();
+        database.users[username].password = credential.digest;
+        return { user: publicUser(database, username), temporaryPassword: credential.password };
       },
     });
-    const current = await dependencies.store.readVersioned();
-    sendJson(response, 200, {
-      revision: current.revision,
-    });
+    sendJson(response, 200, { ...result, revision });
     return;
   }
 
@@ -593,7 +581,7 @@ async function handleUserApi(request, response, url, dependencies) {
         if (actor.username !== 'cks') throw new AdminError(403, 'forbidden', 'cks 계정만 앱을 등록할 수 있습니다.');
         await dependencies.store.appendAudit({ at: new Date().toISOString(), actor: actor.username, action: 'add_application', phase: 'prepared', target: body.id });
         const result = await saveCatalogEntry(body, revision);
-        refreshApplications();
+        refreshApplications(result);
         await dependencies.store.appendAudit({ at: new Date().toISOString(), actor: actor.username, action: 'add_application', phase: 'committed', target: body.id })
           .catch(() => console.error('Catalog post-commit audit warning'));
         sendJson(response, 201, {
@@ -635,12 +623,13 @@ async function handleUserApi(request, response, url, dependencies) {
       );
     }
 
+    let committed;
     let attemptReservation;
     let changeReservation;
     try {
       changeReservation = dependencies.passwordChangeQuota.reserve(actor.username);
       attemptReservation = dependencies.passwordAttemptQuota.reserve(actor.username);
-      await dependencies.store.mutate({
+      committed = await dependencies.store.mutate({
         actor: actor.username,
         action: 'change_own_password',
         target: actor.username,
@@ -666,11 +655,10 @@ async function handleUserApi(request, response, url, dependencies) {
       if (attemptReservation) dependencies.passwordAttemptQuota.release(attemptReservation);
       if (changeReservation) dependencies.passwordChangeQuota.release(changeReservation);
     }
-    const current = await dependencies.store.readVersioned();
     sendJson(response, 200, {
       changed: true,
       logoutUrl: `/sso/logout?rd=${encodeURIComponent(`${origin}${USER_BASE}/`)}`,
-      revision: current.revision,
+      revision: committed.revision,
     });
     return;
   }
@@ -766,6 +754,10 @@ export function createHandler({
       }
       if (url.pathname.startsWith(`${USER_BASE}/`)) {
         await authorizedUserIdentity(request, store);
+        if (request.method === 'GET' && url.pathname === `${USER_BASE}/ui-model.js`) {
+          await serveStatic(response, 'ui-model.js');
+          return;
+        }
         if (
           request.method === 'GET'
           && (url.pathname === `${USER_BASE}/` || url.pathname === `${USER_BASE}/user.html`)

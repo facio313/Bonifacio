@@ -11,7 +11,7 @@ test('landing account navigation follows only the exact central role', () => {
   assert.deepEqual(accountNavigationForRole('chief-admin'), {
     href: '/sso/admin/',
     label: 'SSO ADMIN',
-    ariaLabel: 'SSO 관리 콘솔 열기',
+    ariaLabel: 'SSO ADMIN 관리 콘솔 열기',
   });
   for (const role of ['user', 'admin']) {
     assert.equal(accountNavigationForRole(role), SELF_SERVICE_ACCOUNT_NAVIGATION);
@@ -37,7 +37,7 @@ test('landing navigation reads the exact role and never infers it from managemen
   assert.deepEqual(accountNavigationFromSession({ profile: { role: 'chief-admin' } }), {
     href: '/sso/admin/',
     label: 'SSO ADMIN',
-    ariaLabel: 'SSO 관리 콘솔 열기',
+    ariaLabel: 'SSO ADMIN 관리 콘솔 열기',
   });
   for (const payload of [
     undefined,

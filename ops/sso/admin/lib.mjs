@@ -22,7 +22,7 @@ const USERNAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const GROUP = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ARGON2ID = /^\$argon2id\$v=19\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+$/;
 const PASSWORD_MIN_LENGTH = 4;
-const CHOSEN_PASSWORD_MIN_LENGTH = 12;
+const CHOSEN_PASSWORD_MIN_LENGTH = 14;
 const PASSWORD_MAX_LENGTH = 128;
 const PASSWORD_PROMPT = 'Enter Password:';
 const HASH_PASSWORD_COMMAND = [
@@ -449,8 +449,14 @@ export function serializeUserDatabase(database) {
   return source;
 }
 
+// Only directory entries can be identities, even for a valid username that
+// coincides with a property inherited from Object.prototype.
+export function userRecord(database, username) {
+  return Object.hasOwn(database.users, username) ? database.users[username] : undefined;
+}
+
 export function publicUser(database, username, index = refreshApplications()) {
-  const record = database.users[username];
+  const record = userRecord(database, username);
   if (!record) return undefined;
   const assignment = assignmentFromGroups(record.groups, undefined, index);
   return {
@@ -473,9 +479,9 @@ export function publicUsers(database) {
 }
 
 export function assertAdminMutationAllowed(database, actor, target, nextRecord) {
-  const current = database.users[target];
+  const current = userRecord(database, target);
   if (!current) throw new AdminError(404, 'user_not_found', '사용자를 찾을 수 없습니다.');
-  const actorRecord = database.users[actor.username];
+  const actorRecord = userRecord(database, actor.username);
   const actorIsChief = actorRecord?.groups.includes(CHIEF_ADMIN_ROLE) ?? false;
   const remainsAdmin = nextRecord.groups.includes(ADMIN_ROLE) && !nextRecord.disabled;
   const wasChief = current.groups.includes(CHIEF_ADMIN_ROLE);
@@ -517,7 +523,7 @@ export function assertAdminMutationAllowed(database, actor, target, nextRecord) 
 }
 
 export function assertAdminMayCreate(database, actor, role) {
-  const actorRecord = database.users[actor.username];
+  const actorRecord = userRecord(database, actor.username);
   if (
     role !== 'user'
     && !actorRecord?.groups.includes(CHIEF_ADMIN_ROLE)
@@ -527,14 +533,18 @@ export function assertAdminMayCreate(database, actor, role) {
 }
 
 export function assertAdminMayResetPassword(database, actor, target) {
-  const actorRecord = database.users[actor.username];
-  if (!actorRecord?.groups.includes(CHIEF_ADMIN_ROLE)) {
-    throw new AdminError(403, 'chief_admin_required', '다른 사용자의 비밀번호는 최고 관리자만 변경할 수 있습니다.');
+  const actorRecord = userRecord(database, actor.username);
+  if (actorRecord?.disabled || !actorRecord?.groups.includes(ADMIN_ROLE)) {
+    throw new AdminError(403, 'admin_required', '사용자 관리 권한이 없습니다.');
   }
   if (actor.username === target) {
     throw new AdminError(403, 'self_password_reset_forbidden', '본인 비밀번호는 내 정보 화면에서 현재 비밀번호를 확인한 뒤 변경하세요.');
   }
-  if (!database.users[target]) throw new AdminError(404, 'user_not_found', '사용자를 찾을 수 없습니다.');
+  const account = userRecord(database, target);
+  if (!account) throw new AdminError(404, 'user_not_found', '사용자를 찾을 수 없습니다.');
+  if (account.groups.includes(ADMIN_ROLE) && !actorRecord.groups.includes(CHIEF_ADMIN_ROLE)) {
+    throw new AdminError(403, 'chief_admin_required', '관리자의 임시 비밀번호는 다른 최고 관리자만 재발급할 수 있습니다.');
+  }
 }
 
 export function assertAuthorizedUser(
@@ -546,7 +556,7 @@ export function assertAuthorizedUser(
     message = '내 정보에 접근할 수 없습니다.',
   } = {},
 ) {
-  const record = database.users[actor.username];
+  const record = userRecord(database, actor.username);
   const actorGroups = normalizeGroups(actor.groups, {
     status,
     code,
@@ -723,6 +733,7 @@ export class UserStore {
         throw new AdminError(413, 'database_too_large', '사용자 데이터베이스가 너무 큽니다.');
       }
 
+      const revision = hashSource(candidate);
       const currentSource = await this.readSource();
       if (!timingSafeEqual(Buffer.from(beforeHash), Buffer.from(hashSource(currentSource)))) {
         throw new AdminError(409, 'database_changed', '사용자 정보가 동시에 변경되었습니다. 다시 시도하세요.');
@@ -791,7 +802,7 @@ export class UserStore {
         console.error('SSO admin post-commit durability warning');
       }
       await this.pruneBackups().catch(() => console.error('SSO admin backup-prune warning'));
-      return result;
+      return { result, revision };
     } finally {
       if (temporaryPath) await unlink(temporaryPath).catch(() => undefined);
       await this.releaseLock(lock);

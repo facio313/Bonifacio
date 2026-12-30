@@ -1,0 +1,56 @@
+.application-catalog {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.application-receipt {
+  margin-top: 12px;
+  max-width: 34rem;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.application-receipt button,
+.application-dialog a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.application-catalog .application-dialog {
+  margin: auto;
+  inset: 0;
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: clamp(16px, 4vw, 24px);
+}
+.application-dialog form > * { min-width: 0; }
+.application-dialog input,
+.application-dialog textarea { min-width: 0; font-size: 16px; }
+.application-dialog h2 { font-size: 22px; font-weight: 700; }
+.application-dialog label + p { margin-top: -10px; color: var(--ink-2); }
+.application-dialog [role="alert"] { color: #a32121; }
+.application-dialog .application-dialog-actions {
+  position: sticky;
+  bottom: -1px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-block: 8px;
+  background: var(--surface);
+}
+.application-dialog-actions [role="status"] { margin-inline-end: auto; }
+.application-dialog-actions button {
+  min-height: 44px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+}
+.application-dialog-actions button[type="submit"] { background: var(--ink); color: var(--surface); }
+.application-dialog-actions button:disabled { opacity: .55; }
+.application-dialog input:read-only,
+.application-dialog textarea:read-only { background: var(--bg-2); }
+@media (max-height: 500px) {
+  .application-dialog .application-dialog-actions { position: static; }
+}

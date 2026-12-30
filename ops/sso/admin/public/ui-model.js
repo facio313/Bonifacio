@@ -8,7 +8,7 @@ export const ROLE_LABELS = Object.freeze({
 
 export const ROLE_DESCRIPTIONS = Object.freeze({
   user: '선택한 서비스만 이용할 수 있습니다.',
-  admin: '일반 사용자 계정과 선택한 서비스 권한을 관리합니다.',
+  admin: '일반 사용자 계정과 서비스 권한을 관리하고 일반 사용자의 임시 비밀번호를 재발급합니다.',
   'chief-admin': '모든 서비스와 관리자 계정을 관리합니다.',
 });
 
@@ -81,4 +81,95 @@ export function paginateUsers(users, requestedPage, pageSize = PAGE_SIZE) {
     end: Math.min(start + pageSize, users.length),
     users: users.slice(start, start + pageSize),
   };
+}
+
+// Labels are editable and may be repeated, whereas the grant ID is stable.
+export function distinguishApplications(applications) {
+  const key = (label) => label.normalize().trim().toLocaleLowerCase('ko-KR');
+  const counts = new Map();
+  for (const { label } of applications) counts.set(key(label), (counts.get(key(label)) ?? 0) + 1);
+  return applications.map((application) => counts.get(key(application.label)) > 1
+    ? { ...application, label: `${application.label} (${application.id})` }
+    : application);
+}
+
+export function canReissue(actor, target) {
+  if (!hasText(actor?.username) || !hasText(target?.username) || actor.username === target.username) return false;
+  if (actor.role === 'chief-admin') return Object.hasOwn(ROLE_LABELS, target.role);
+  return actor.role === 'admin' && target.role === 'user';
+}
+
+export function accountUpdate(user, { displayName, role, applications, disabled }) {
+  const previous = user.role === 'chief-admin' ? [] : user.applications;
+  const name = displayName.trim();
+  if (role !== user.role || disabled !== user.disabled || applications.length !== previous.length
+    || applications.some((id, index) => id !== previous[index])) {
+    return { displayName: name, role, applications, disabled };
+  }
+  return name === user.displayName ? null : { displayName: name };
+}
+
+export function hasText(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+export function validProfile(value) {
+  return hasText(value?.username) && hasText(value.displayName) && hasText(value.email)
+    && typeof value.role === 'string' && Object.hasOwn(ROLE_LABELS, value.role)
+    && Array.isArray(value.applications) && value.applications.every(hasText);
+}
+
+export function validCatalog(applications) {
+  return Array.isArray(applications)
+    && applications.every((app) => hasText(app?.id) && hasText(app.label))
+    && new Set(applications.map(({ id }) => id)).size === applications.length;
+}
+
+export function loginHref(path, logout = false) {
+  const redirect = new URL(path, window.location.origin);
+  return `/sso/${logout ? 'logout' : ''}?${new URLSearchParams({ rd: redirect.href })}`;
+}
+
+export async function accountRequest(url, validate, { method = 'GET', body, csrfToken, revision } = {}) {
+  const writing = method !== 'GET';
+  const headers = { Accept: 'application/json' };
+  if (writing) {
+    headers['Content-Type'] = 'application/json';
+    headers['X-CSRF-Token'] = csrfToken;
+    headers['If-Match'] = revision;
+  }
+  const signal = AbortSignal.timeout(15000);
+  let response;
+  let payload;
+  try {
+    response = await fetch(url, {
+      method, headers, signal, cache: 'no-store', credentials: 'same-origin', redirect: 'manual',
+      body: writing ? JSON.stringify(body) : undefined,
+    });
+    if (!response.redirected && response.status !== 401 && response.headers.get('content-type')?.includes('application/json')) {
+      payload = await response.json();
+    }
+  } catch {
+    const message = signal.aborted ? '응답 시간이 초과됐습니다.' : '서버 응답을 확인할 수 없습니다.';
+    throw Object.assign(new Error(message), { uncertain: writing });
+  }
+  if (response.type === 'opaqueredirect' || response.redirected
+    || (response.status >= 300 && response.status < 400) || response.status === 401) {
+    throw Object.assign(new Error('로그인이 만료되었습니다. 다시 로그인해 주세요.'), { login: true });
+  }
+  if (!response.ok) {
+    const denied = response.status === 403;
+    const fallback = denied ? '계정의 접근 권한을 확인해 주세요.' : `요청을 처리하지 못했습니다. (${response.status})`;
+    throw Object.assign(new Error(hasText(payload?.message) ? payload.message : fallback), {
+      code: payload?.error,
+      login: denied && payload?.error !== 'invalid_csrf',
+      uncertain: writing && response.status >= 500,
+    });
+  }
+  if (!payload || !validate(payload)) {
+    const html = response.headers.get('content-type')?.includes('text/html') ?? false;
+    const message = html ? '계정 정보 대신 웹페이지가 열렸습니다. 로그인 상태를 확인해 주세요.' : '응답 형식을 확인할 수 없습니다.';
+    throw Object.assign(new Error(message), { uncertain: writing, login: html });
+  }
+  return payload;
 }

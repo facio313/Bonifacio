@@ -1,5 +1,5 @@
 /* 02 — WORKS section: showcase project cards + real, openable apps. */
-import { memo, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import { Reveal, Arrow, useReveal } from '../atoms'
 import { SectionRail, BigNumber } from '../Nav'
 import { CardVisual } from '../CardVisual'
@@ -13,6 +13,7 @@ interface WorkCard {
   id: string
   num: string
   name: string
+  disambiguator?: string
   tag: string
   desc: string
   stack: string[]
@@ -28,6 +29,7 @@ const fromApp = (app: App, num: string): WorkCard => ({
   id: app.id,
   num,
   name: app.title,
+  disambiguator: app.disambiguator,
   kind: app.id,
   tag: app.tags[0] ?? 'App',
   desc: app.description,
@@ -54,6 +56,7 @@ const buildCards = (apps: App[]): WorkCard[] => {
 }
 
 const statusBadge = (s: AppStatus) => {
+  if (s === 'registered') return { label: '등록됨', dot: 'var(--muted)', color: 'var(--ink)' }
   if (s === 'live') return { label: 'Live', dot: 'var(--accent)', color: 'var(--ink)' }
   if (s === 'beta') return { label: 'Beta', dot: '#c9a227', color: 'var(--ink)' }
   return { label: 'In progress', dot: 'var(--muted)', color: 'var(--muted)' }
@@ -171,7 +174,7 @@ const ProjectCard = memo(function ProjectCard({ card, accent }: { card: WorkCard
       {/* body */}
       <div
         style={{
-          padding: isHero ? '32px 36px 36px' : '24px 26px 26px',
+          padding: isHero ? 'clamp(16px, 4vw, 36px)' : 'clamp(16px, 3vw, 26px)',
           display: 'flex',
           flexDirection: 'column',
           gap: 12,
@@ -183,6 +186,8 @@ const ProjectCard = memo(function ProjectCard({ card, accent }: { card: WorkCard
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
             fontFamily: 'var(--font-mono)',
             fontSize: 10,
             color: 'var(--muted)',
@@ -229,11 +234,11 @@ const ProjectCard = memo(function ProjectCard({ card, accent }: { card: WorkCard
             style={{
               margin: 0,
               fontFamily: 'var(--font-display)',
-              fontSize: isHero ? 52 : 28,
+              fontSize: isHero ? 'clamp(28px, 8vw, 52px)' : 28,
               letterSpacing: '-0.035em',
               fontWeight: 600,
               color: 'var(--ink)',
-              lineHeight: 1,
+              lineHeight: 1.15,
             }}
           >
             {isEditable ? (
@@ -241,6 +246,7 @@ const ProjectCard = memo(function ProjectCard({ card, accent }: { card: WorkCard
             ) : (
               card.name
             )}
+            {card.disambiguator && <small className="service-path">{card.disambiguator}</small>}
           </h3>
         </div>
 
@@ -274,6 +280,8 @@ const ProjectCard = memo(function ProjectCard({ card, accent }: { card: WorkCard
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
             paddingTop: 14,
             borderTop: '1px solid var(--line)',
           }}
@@ -350,7 +358,8 @@ const ProjectCard = memo(function ProjectCard({ card, accent }: { card: WorkCard
   if (editMode) {
     return (
       <article
-        ref={ref as React.Ref<HTMLElement>}
+        ref={ref}
+        tabIndex={-1}
         className={className}
         style={{ ...cardStyle, cursor: 'default' }}
         {...handlers}
@@ -362,8 +371,9 @@ const ProjectCard = memo(function ProjectCard({ card, accent }: { card: WorkCard
 
   return (
     <a
-      ref={ref as React.Ref<HTMLAnchorElement>}
+      ref={ref}
       href={card.href}
+      tabIndex={0}
       target={card.external ? '_blank' : undefined}
       rel={card.external ? 'noopener noreferrer' : undefined}
       className={className}
@@ -377,16 +387,22 @@ const ProjectCard = memo(function ProjectCard({ card, accent }: { card: WorkCard
 
 const cardsPerPage = 12
 
-export const Works = ({ directory }: { directory: ApplicationCatalogState }) => {
+export interface WorksHandle {
+  showAll: () => void
+}
+
+export const Works = ({ directory, ref }: { directory: ApplicationCatalogState; ref: Ref<WorksHandle> }) => {
   const { applications, catalog, setCatalog, status } = directory
   const cards = useMemo(() => buildCards(applications), [applications])
   const [query, setQuery] = useState('')
   const [limit, setLimit] = useState(cardsPerPage)
+  const [registeredId, setRegisteredId] = useState<string | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const resultsRef = useRef<HTMLDivElement>(null)
   const overrides = useContentOverrides()
   const keywords = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
   const matches = keywords.length ? cards.filter((card) => {
-    const fields = [card.id, card.name, card.desc, ...card.stack]
+    const fields = [card.id, card.name, card.disambiguator, card.desc, ...card.stack]
     if (card.id !== 'wgang') {
       fields.push(overrides[`works.app.${card.id}.title`], overrides[`works.app.${card.id}.description`])
       card.stack.forEach((tag) => fields.push(overrides[tagContentKey(card.id, tag)]))
@@ -394,7 +410,11 @@ export const Works = ({ directory }: { directory: ApplicationCatalogState }) => 
     const text = fields.join(' ').toLocaleLowerCase()
     return keywords.every((word) => text.includes(word))
   }) : cards
+  const registered = registeredId ? cards.find((card) => card.id === registeredId) : null
+  const visible = registered ? [registered] : matches.slice(0, limit)
+  const added = Math.max(0, visible.length - (limit - cardsPerPage))
   const search = (value: string) => {
+    setRegisteredId(null)
     setQuery(value)
     setLimit(cardsPerPage)
   }
@@ -402,26 +422,60 @@ export const Works = ({ directory }: { directory: ApplicationCatalogState }) => 
     search('')
     searchRef.current?.focus()
   }
+  useImperativeHandle(ref, () => ({
+    showAll() {
+      search('')
+      // Reusing #works can leave the native smooth scroll at the previous
+      // position. Align once after the filtered list has been reset.
+      requestAnimationFrame(() => {
+        if (window.location.hash !== '#works') return
+        document.getElementById('works')?.scrollIntoView({ block: 'start', behavior: 'instant' })
+        document.getElementById('works-title')?.focus({ preventScroll: true })
+      })
+    },
+  }))
+  useEffect(() => {
+    // A restored page revalidates the account and may receive another catalog.
+    if (status === 'loading') search('')
+  }, [status])
+
+  const focusResult = (index: number) => {
+    requestAnimationFrame(() => {
+      const card = resultsRef.current?.children.item(index)
+      if (!(card instanceof HTMLElement)) return
+      card.focus({ preventScroll: true })
+      card.scrollIntoView({ block: 'start', behavior: 'instant' })
+    })
+  }
+  const viewRegistration = (id: string) => {
+    setRegisteredId(id)
+    focusResult(0)
+  }
+  const showMore = () => {
+    setLimit((current) => current + cardsPerPage)
+    focusResult(visible.length)
+  }
 
   return (
-    <section id="works" className="section section-tall" data-screen-label="02 Works">
-      <SectionRail num="02" label="Works" />
+    <section id="works" aria-labelledby="works-title" className="section section-tall" data-screen-label="02 Works">
+      <SectionRail num="02" label="서비스 목록" />
 
       <BigNumber
+        titleId="works-title"
         n="02"
         kicker={
           <EditableText
             contentKey="works.kicker"
-            label="Works 상단 문구"
-            defaultValue="Selected works · 2021—2026"
+            label="서비스 목록 상단 문구"
+            defaultValue="Service directory"
           />
         }
         label={
           <>
             <EditableText
               contentKey="works.heading"
-              label="Works 제목"
-              defaultValue="만들어 온 작은 도구들"
+              label="서비스 목록 제목"
+              defaultValue="전체 서비스"
             />
             <span style={{ color: 'var(--accent)' }}>.</span>
           </>
@@ -454,8 +508,8 @@ export const Works = ({ directory }: { directory: ApplicationCatalogState }) => 
           >
             <EditableText
               contentKey="works.introduction"
-              label="Works 소개"
-              defaultValue="업무 외 시간에 천천히 만들어 온 웹앱들. 하나의 문제를 정확히 푸는, 가볍게 열리고 빠르게 닫히는 도구를 지향합니다."
+              label="서비스 목록 안내"
+              defaultValue="이 계정에 배정된 서비스와 외부 링크를 검색하세요. 외부 링크는 새 탭에서 열립니다."
               multiline
             />
           </p>
@@ -475,11 +529,11 @@ export const Works = ({ directory }: { directory: ApplicationCatalogState }) => 
           >
             {(status === 'ready' || status === 'local') && <>
               {String(cards.length).padStart(2, '0')}{' '}
-              <EditableText contentKey="works.countLabel" label="작업 개수 단위" defaultValue="works" />
+              <EditableText contentKey="works.countLabel" label="서비스 개수 단위" defaultValue="개 서비스" />
               <br />
             </>}
             <span style={{ color: 'var(--ink)' }}>
-              <EditableText contentKey="works.period" label="Works 기간" defaultValue="2021 — 2026" />
+              <EditableText contentKey="works.period" label="목록 범위 표시" defaultValue="내부 서비스 · 외부 링크" />
             </span>
           </div>
         </Reveal>
@@ -490,22 +544,34 @@ export const Works = ({ directory }: { directory: ApplicationCatalogState }) => 
         {cards.length > 0 && <div role="search" className="works-search">
           <label htmlFor="service-search">서비스 검색</label>
           <div className="works-search-input">
-            <input id="service-search" ref={searchRef} type="search" value={query}
+            <input id="service-search" ref={searchRef} type="search" value={registered ? '' : query}
               placeholder="서비스 이름, 설명, 기술" onChange={(event) => search(event.target.value)}
               aria-controls="service-results" />
-            {query && <button type="button" onClick={clearSearch} aria-label="검색어 지우기">지우기</button>}
+            {!registered && query && <button type="button" onClick={clearSearch} aria-label="검색어 지우기">지우기</button>}
           </div>
         </div>}
-        {catalog?.canManage && <AddApplication catalog={catalog} onSave={setCatalog} />}
+        {catalog?.canManage && <AddApplication catalog={catalog} onSave={setCatalog} onView={viewRegistration} />}
       </div>
       <CatalogFeedback directory={directory} announce />
       {catalog && catalog.accessibleApplicationIds.length === 0 && <p className="works-feedback">
         현재 계정에 배정된 내부 서비스가 없습니다. <a href="/sso/user/">내 정보 확인</a>
       </p>}
-      {cards.length > 0 && <p role="status" className="works-search-result">
-        {keywords.length > 0 && (matches.length > 0 ? `검색 결과 ${matches.length}개` : '검색 결과가 없습니다. 다른 검색어를 입력해 주세요.')}
+      {registered && <div className="works-feedback">
+        등록한 서비스만 표시합니다.
+        <button type="button" onClick={() => { setRegisteredId(null); searchRef.current?.focus() }}>
+          {keywords.length ? '이전 검색으로 돌아가기' : '서비스 목록으로 돌아가기'}
+        </button>
+      </div>}
+      {cards.length > 0 && !registered && <p role="status" className="works-search-result">
+        {!matches.length ? '검색 결과가 없습니다. 다른 검색어를 입력해 주세요.' : (
+          <>
+            {limit > cardsPerPage && added > 0 && `${added}개 추가. `}
+            {keywords.length ? '검색 결과' : '전체 서비스'} {matches.length}개 중 {visible.length}개 표시
+          </>
+        )}
       </p>}
       <div
+        ref={resultsRef}
         id="service-results"
         className="cards-grid"
         style={{
@@ -516,12 +582,12 @@ export const Works = ({ directory }: { directory: ApplicationCatalogState }) => 
           gap: 20,
         }}
       >
-        {matches.slice(0, limit).map((card) => (
+        {visible.map((card) => (
           <ProjectCard key={card.id} card={card} accent={ACCENT} />
         ))}
       </div>
-      {matches.length > limit && <button className="works-more" type="button"
-        aria-controls="service-results" onClick={() => setLimit((current) => current + cardsPerPage)}>
+      {!registered && matches.length > limit && <button className="works-more" type="button"
+        aria-controls="service-results" onClick={showMore}>
         서비스 {Math.min(cardsPerPage, matches.length - limit)}개 더 보기
       </button>}
     </section>

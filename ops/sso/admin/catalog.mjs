@@ -23,14 +23,20 @@ export function normalizeEntry(input) {
     || Object.keys(input).sort().join(',') !== 'description,href,id,title') {
     throw new CatalogError(400, '앱 이름, 식별자, URL, 설명을 입력하세요.');
   }
-  const { id, title, href, description } = input;
+  const { id, title, href } = input;
+  const description = typeof input.description === 'string'
+    ? input.description.replace(/\r\n?/g, '\n') : input.description;
   if (typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(id) || reserved.has(id)) {
     throw new CatalogError(400, '이미 사용 중이거나 사용할 수 없는 앱 식별자입니다.');
   }
-  if (typeof title !== 'string' || !title.trim() || title.length > 80
-    || typeof description !== 'string' || description.length > 500
-    || /[\x00-\x1f\x7f]/.test(title + description)) {
-    throw new CatalogError(400, '앱 이름은 80자, 설명은 500자 이내로 입력하세요.');
+  if (typeof title !== 'string' || !title.trim() || title.length > 80) {
+    throw new CatalogError(400, '앱 이름은 1~80자로 입력하세요.');
+  }
+  if (typeof description !== 'string' || description.length > 500) {
+    throw new CatalogError(400, '설명은 500자 이내로 입력하세요.');
+  }
+  if (/[\x00-\x1f\x7f]/.test(title) || /[\x00-\x09\x0b-\x1f\x7f]/.test(description)) {
+    throw new CatalogError(400, '앱 이름과 설명에 제어 문자를 사용할 수 없습니다. 설명에는 줄바꿈을 사용할 수 있습니다.');
   }
   if (typeof href !== 'string' || href.length > MAX_HREF_LENGTH || /[\s\\\x00-\x1f\x7f]/.test(href)) {
     throw new CatalogError(400, '올바른 URL을 입력하세요.');
@@ -75,11 +81,15 @@ export function readCatalog(path = catalogPath()) {
       || !entries.some(({ id, href }) => id === 'pongdang' && href === '/pongdang/')) throw new Error('invalid catalog');
   } catch { throw new CatalogError(503, '앱 목록이 올바르지 않습니다.'); }
   cachedSource = source;
-  cachedCatalog = Object.freeze({
+  cachedCatalog = catalogSnapshot(entries);
+  return cachedCatalog;
+}
+
+function catalogSnapshot(entries) {
+  return Object.freeze({
     entries: Object.freeze(entries.map((entry) => Object.freeze(entry))),
     revision: createHash('sha256').update(JSON.stringify(entries)).digest('hex'),
   });
-  return cachedCatalog;
 }
 
 export function catalogApplications(catalog = readCatalog()) {
@@ -96,7 +106,8 @@ export async function saveCatalogEntry(input, revision, path = catalogPath()) {
     throw new CatalogError(409, '같은 식별자 또는 URL의 앱이 이미 등록되어 있습니다.');
   }
   if (current.entries.length >= 100) throw new CatalogError(400, '앱은 최대 100개까지 등록할 수 있습니다.');
-  const source = JSON.stringify([...current.entries, entry], null, 2) + '\n';
+  const next = catalogSnapshot([...current.entries, entry]);
+  const source = JSON.stringify(next.entries, null, 2) + '\n';
   if (Buffer.byteLength(source) > MAX_CATALOG_BYTES) {
     throw new CatalogError(413, '앱 목록의 저장 한도(256 KiB)를 초과합니다.');
   }
@@ -116,5 +127,5 @@ export async function saveCatalogEntry(input, revision, path = catalogPath()) {
       try { await parent.sync(); } finally { await parent.close(); }
     } catch { console.error('Catalog post-commit durability warning'); }
   } finally { await unlink(temporary).catch(() => undefined); }
-  return readCatalog(path);
+  return next;
 }

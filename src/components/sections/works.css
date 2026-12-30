@@ -57,6 +57,19 @@
 .works-search-result { margin: 0; font-size: 14px; color: var(--ink-2); }
 .works-search-result:not(:empty) { margin-bottom: 18px; }
 
+.cards-grid .card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  scroll-margin-block: 12px;
+}
+.cards-grid .card h3 { max-width: 100%; }
+.cards-grid .card:focus-visible,
+.works-more:focus-visible,
+#works-title:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+
 .works-more {
   align-self: center;
   min-height: 44px;

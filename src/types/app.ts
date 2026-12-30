@@ -1,8 +1,9 @@
-export type AppStatus = 'live' | 'beta' | 'wip'
+export type AppStatus = 'live' | 'beta' | 'wip' | 'registered'
 
 export interface App {
   id: string
   title: string
+  disambiguator?: string
   description: string
   tags: string[]
   color: string

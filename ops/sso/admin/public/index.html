@@ -10,7 +10,11 @@
   <body>
     <a class="skip-link" href="#directory">사용자 목록으로 건너뛰기</a>
 
-    <div class="admin-shell">
+    <p id="script-notice" class="notice">
+      사용자 관리가 열리지 않으면 자바스크립트를 켜고 <a href="/sso/admin/">다시 불러오세요</a>.
+      <a href="/sso/user/">내 정보</a>
+    </p>
+    <div class="admin-shell" hidden>
       <aside class="context-rail" aria-label="사용자 관리 문맥">
         <div>
           <a class="brand" href="/">BONIFACIO</a>
@@ -30,9 +34,9 @@
 
         <nav class="context-nav" aria-label="계정 메뉴">
           <a aria-current="page" href="/sso/admin/">사용자 관리</a>
-          <a href="/sso/">SSO 포털로 돌아가기</a>
-          <a href="/sso/user/">내 정보로 돌아가기</a>
-          <a href="/">포트폴리오 홈</a>
+          <a href="/sso/" title="SSO 포털로 돌아가기">SSO 포털</a>
+          <a href="/sso/user/" title="내 정보로 돌아가기">내 정보</a>
+          <a href="/">서비스 홈</a>
         </nav>
 
         <div class="actor-card" aria-live="polite">
@@ -51,6 +55,11 @@
           </div>
           <button id="refresh" class="quiet-button" type="button">새로고침</button>
         </header>
+
+        <div id="message" class="notice" hidden>
+          <p id="directory-status" tabindex="-1" role="status"></p>
+          <a href="/sso/" data-login hidden>다시 로그인</a>
+        </div>
 
         <section class="filter-bar" aria-label="사용자 검색과 필터">
           <label class="search-field">
@@ -106,10 +115,8 @@
       </main>
     </div>
 
-    <div id="message" class="message" role="status" aria-live="polite" hidden></div>
-
     <dialog id="create-dialog" aria-labelledby="create-title" aria-describedby="create-description">
-      <form id="create-form" class="dialog-card">
+      <form id="create-form" class="dialog-card" method="post" novalidate>
         <header class="dialog-heading">
           <div>
             <p class="section-label">NEW ACCOUNT</p>
@@ -120,21 +127,41 @@
         </header>
 
         <div class="identity-grid">
-          <label>아이디<input name="username" required pattern="[a-z0-9][a-z0-9_-]{0,63}" autocomplete="off" autofocus /></label>
-          <label>표시 이름<input name="displayName" required maxlength="120" autocomplete="name" /></label>
-          <label class="wide-field">이메일<input name="email" required type="email" maxlength="254" autocomplete="email" /></label>
+          <label>아이디
+            <input name="username" required maxlength="64" pattern="[a-z0-9][a-z0-9_\-]{0,63}"
+              autocomplete="off" autocapitalize="none" spellcheck="false"
+              aria-describedby="username-hint username-error" autofocus />
+            <small id="username-hint">영문 소문자·숫자로 시작하며 _ 와 - 도 쓸 수 있습니다. 최대 64자이며 대문자는 소문자로 바뀝니다.</small>
+            <span id="username-error" class="field-error" role="alert" hidden></span>
+          </label>
+          <label>표시 이름
+            <input name="displayName" required maxlength="120" autocomplete="off" aria-describedby="displayName-error" />
+            <span id="displayName-error" class="field-error" role="alert" hidden></span>
+          </label>
+          <label class="wide-field">이메일
+            <input name="email" required type="email" maxlength="254" pattern="[^@\s]+@[^@\s]+\.[^@\s]+"
+              autocomplete="off" aria-describedby="email-hint email-error" />
+            <small id="email-hint">도메인에 점이 포함된 주소를 입력하세요. 발급한 아이디와 이메일은 변경할 수 없습니다.</small>
+            <span id="email-error" class="field-error" role="alert" hidden></span>
+          </label>
         </div>
         <div id="create-authorization" class="authorization-editor"></div>
         <p class="credential-note">24자리 임시 비밀번호는 발급 직후 한 번만 표시됩니다.</p>
-        <footer class="dialog-actions">
+        <div class="notice" data-feedback hidden>
+          <p role="alert" tabindex="-1"></p>
+          <a href="/sso/" data-login hidden>다시 로그인</a>
+          <button type="button" data-reload hidden>최신 정보 다시 읽기</button>
+          <button type="button" data-inspect hidden>발급된 계정 확인</button>
+        </div>
+        <footer class="dialog-actions sticky-actions">
           <button class="quiet-button" type="button" data-close-dialog>취소</button>
-          <button id="create-submit" type="submit" disabled>계정 발급</button>
+          <button id="create-submit" type="submit">계정 발급</button>
         </footer>
       </form>
     </dialog>
 
     <dialog id="user-dialog" aria-labelledby="user-dialog-title" aria-describedby="user-dialog-description">
-      <form id="user-form" class="dialog-card">
+      <form id="user-form" class="dialog-card" method="post" novalidate>
         <header class="dialog-heading">
           <div>
             <p class="section-label">ACCOUNT DETAIL</p>
@@ -149,7 +176,10 @@
           <span id="selected-username"></span>
         </div>
         <div class="identity-grid">
-          <label>표시 이름<input id="edit-display-name" required maxlength="120" autocomplete="name" autofocus /></label>
+          <label>표시 이름
+            <input id="edit-display-name" required maxlength="120" autocomplete="off" aria-describedby="edit-name-error" autofocus />
+            <span id="edit-name-error" class="field-error" role="alert" hidden></span>
+          </label>
           <label>이메일<input id="edit-email" type="email" disabled /></label>
         </div>
         <div id="edit-authorization" class="authorization-editor"></div>
@@ -159,12 +189,19 @@
         </label>
         <p id="edit-lock-note" class="lock-note" hidden></p>
 
+        <div class="notice" data-feedback hidden>
+          <p tabindex="-1" role="alert"></p>
+          <a href="/sso/" data-login hidden>다시 로그인</a>
+          <button type="button" data-reload hidden>최신 정보 다시 읽기</button>
+          <button type="button" data-use-latest hidden>현재 입력을 지우고 최신 값으로 다시 편집</button>
+        </div>
+
         <section class="danger-zone" aria-labelledby="credential-reset-title">
           <div>
-            <h3 id="credential-reset-title">비밀번호 변경</h3>
-            <p>원하는 새 비밀번호를 직접 지정합니다. 사용자에게 안전한 채널로 전달하세요.</p>
+            <h3 id="credential-reset-title">임시 비밀번호 재발급</h3>
+            <p>기존 비밀번호를 폐기합니다. 새 임시 비밀번호는 한 번만 표시됩니다.</p>
           </div>
-          <button id="reset-password" class="danger-button" type="button">비밀번호 변경</button>
+          <button id="reset-password" class="danger-button" type="button">재발급</button>
         </section>
 
         <footer class="dialog-actions sticky-actions">
@@ -175,28 +212,22 @@
     </dialog>
 
     <dialog id="password-reset-dialog" aria-labelledby="password-reset-title" aria-describedby="password-reset-description">
-      <form id="password-reset-form" class="dialog-card">
+      <form id="password-reset-form" class="dialog-card" method="post">
         <header class="dialog-heading">
           <div>
-            <p class="section-label">CHANGE PASSWORD</p>
-            <h2 id="password-reset-title">비밀번호 변경</h2>
+            <h2 id="password-reset-title">임시 비밀번호 재발급</h2>
             <p id="password-reset-description"></p>
           </div>
-          <button class="icon-button" type="button" data-close-dialog aria-label="비밀번호 변경 닫기">×</button>
+          <button class="icon-button" type="button" data-close-dialog aria-label="비밀번호 재발급 닫기">×</button>
         </header>
-        <div class="identity-grid">
-          <label class="wide-field" for="reset-new-password">새 비밀번호
-            <input id="reset-new-password" name="newPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password" aria-describedby="reset-password-hint" required autofocus />
-          </label>
-          <label class="wide-field" for="reset-confirm-password">새 비밀번호 확인
-            <input id="reset-confirm-password" name="confirmPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password" required />
-          </label>
+        <p>기존 비밀번호는 즉시 사용할 수 없게 됩니다. 새 임시 비밀번호를 안전하게 전달할 준비가 되면 재발급하세요.</p>
+        <div class="notice" data-feedback hidden>
+          <p id="reset-password-error" role="alert" tabindex="-1"></p>
+          <a href="/sso/" data-login hidden>다시 로그인</a>
         </div>
-        <p id="reset-password-hint" class="credential-note">12자 이상 128자 이하이며 영문 소문자, 숫자, 특수문자를 각각 하나 이상 포함하세요. 대문자는 선택사항입니다.</p>
-        <p id="reset-password-error" class="lock-note" role="alert" hidden></p>
         <footer class="dialog-actions">
-          <button class="quiet-button" type="button" data-close-dialog>취소</button>
-          <button id="password-reset-submit" class="danger-button" type="submit">비밀번호 변경</button>
+          <button class="quiet-button" type="button" data-close-dialog autofocus>취소</button>
+          <button id="password-reset-submit" class="danger-button" type="submit">재발급</button>
         </footer>
       </form>
     </dialog>
@@ -207,16 +238,22 @@
           <div>
             <p class="section-label">ONE-TIME CREDENTIAL</p>
             <h2 id="credential-title">임시 로그인 정보</h2>
-            <p id="credential-description">이 비밀번호는 다시 조회할 수 없습니다.</p>
+            <p id="credential-description">이 비밀번호는 다시 조회할 수 없습니다. 안전한 경로로 사용자에게 전달하세요.</p>
           </div>
         </header>
         <dl>
           <div><dt>아이디</dt><dd id="credential-username"></dd></div>
           <div><dt>임시 비밀번호</dt><dd><code id="credential-password"></code></dd></div>
         </dl>
+        <p id="credential-help" class="credential-note"></p>
+        <p id="credential-result" class="notice" role="status" tabindex="-1" hidden></p>
+        <label class="check-row">
+          <input type="checkbox" id="credential-confirm" required />
+          임시 비밀번호를 안전하게 전달했습니다.
+        </label>
         <footer class="dialog-actions">
-          <button id="copy-password" type="button">비밀번호 복사</button>
-          <button class="quiet-button" value="close">확인</button>
+          <button id="copy-password" type="button" autofocus>비밀번호 복사</button>
+          <button id="credential-close" class="quiet-button" value="close" disabled>확인 후 닫기</button>
         </footer>
       </form>
     </dialog>

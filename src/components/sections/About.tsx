@@ -38,10 +38,11 @@ const contentId = (value: string) => encodeURIComponent(value.toLowerCase())
 
 export const About = () => {
   return (
-    <section id="about" className="section" data-screen-label="01 About" style={{ background: 'var(--bg-2)' }}>
+    <section id="about" aria-labelledby="about-title" className="section" data-screen-label="01 About" style={{ background: 'var(--bg-2)' }}>
       <SectionRail num="01" label="About" />
 
       <BigNumber
+        titleId="about-title"
         n="01"
         kicker={
           <EditableText

@@ -103,6 +103,8 @@ test('unavailable routes, private sidecars and unsupported methods do not serve 
   const page = await request('/missing-service/', { Accept: 'text/html' });
   assert.equal(page.status, 404);
   assert.match(page.body.toString(), /href="\/sso\/user\/"/);
+  assert.match(page.body.toString(), /href="\/sso\/logout\?/);
+  assert.doesNotMatch(page.body.toString(), /href="\/(?:#works)?"/);
   const post = await request('/', {}, 'POST');
   assert.equal(post.status, 405);
   assert.equal(post.headers.allow, 'GET, HEAD');
