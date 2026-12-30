@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CatalogError, normalizeEntry, readCatalog, saveCatalogEntry } from './catalog.mjs';
 import { catalogAuthorize } from './catalog-auth.mjs';
+import { publicLandingAssets, readLandingManifest } from './landing-assets.mjs';
 
 import {
   ADMIN_ROLE,
@@ -668,6 +669,7 @@ async function handleUserApi(request, response, url, dependencies) {
 
 export function createHandler({
   store = defaultStore,
+  publicAssets,
   generateCredential = generateTemporaryCredential,
   hashCredential = hashPassword,
   verifyCredential = verifyPassword,
@@ -702,7 +704,7 @@ export function createHandler({
       const trustedEdgeSecret = edgeSecret ?? loadEdgeSecret();
       if (url.pathname === '/internal/catalog/authz') {
         requireTrustedEdge(request, trustedEdgeSecret);
-        await catalogAuthorize(request, response, { store, identity });
+        await catalogAuthorize(request, response, { store, identity, publicAssets });
         return;
       }
       if (request.method === 'GET' && url.pathname === '/healthz') {
@@ -787,9 +789,14 @@ export function createHandler({
   };
 }
 
-export const handler = createHandler();
+const standalone = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+export const handler = createHandler({
+  publicAssets: standalone
+    ? publicLandingAssets(await readLandingManifest(fileURLToPath(new URL('../../../dist/', import.meta.url))))
+    : undefined,
+});
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (standalone) {
   const server = createServer(handler);
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;

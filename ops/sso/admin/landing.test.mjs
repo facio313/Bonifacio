@@ -94,8 +94,30 @@ test('cached HTML revalidates but a changed single-app grant still redirects', a
   }
 });
 
+test('login and logout revalidate distinct portfolio and account pages without embedding identity', async () => {
+  const guest = await request('/');
+  assert.doesNotMatch(guest.body.toString(), /data-view="portal"/);
+  assert.match(guest.headers.vary, /Cookie/);
+  const signed = await request('/index.html', {
+    'Remote-User': 'member', 'Remote-Groups': 'user,portfolio-v2',
+    'If-None-Match': guest.headers.etag,
+  });
+  assert.equal(signed.status, 200);
+  assert.match(signed.body.toString(), /data-view="portal"/);
+  assert.doesNotMatch(signed.body.toString(), /member/);
+  assert.notEqual(signed.headers.etag, guest.headers.etag);
+  const loggedOut = await request('/', { 'If-None-Match': signed.headers.etag });
+  assert.equal(loggedOut.status, 200);
+  assert.deepEqual(loggedOut.body, guest.body);
+  const head = await request('/index.html', {}, 'HEAD');
+  assert.equal(head.headers.etag, guest.headers.etag);
+  assert.equal(head.headers['content-length'], String(guest.body.length));
+  assert.equal(head.body.length, 0);
+});
+
 test('unavailable routes, private sidecars and unsupported methods do not serve the landing HTML', async () => {
-  for (const path of ['/assets/retired-chunk.js', '/unregistered-site/', '/.representations/manifest.json']) {
+  for (const path of ['/assets/retired-chunk.js', '/unregistered-site/', '/.representations/manifest.json',
+    '/portal.html', '/.representations/portal.html']) {
     const missing = await request(path);
     assert.equal(missing.status, 404);
     assert.equal(missing.headers['cache-control'], 'no-store');

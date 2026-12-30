@@ -4,14 +4,24 @@ import { ROLE_CONTRACT, CHIEF_ADMIN_ROLE, assertAuthorizedUser } from './lib.mjs
 const identityHeaders = ['remote-user', 'remote-groups', 'remote-name', 'remote-email'];
 const baselineGroups = new Set(ROLE_CONTRACT.applications.map(({ group }) => group));
 
-export async function catalogAuthorize(request, response, { store, identity, fetchAuth = fetch }) {
+export async function catalogAuthorize(request, response, { store, identity, publicAssets, fetchAuth = fetch }) {
+  const original = request.headers['x-original-url'];
   let url;
-  try { url = new URL(request.headers['x-original-url']); } catch { response.writeHead(403).end(); return; }
+  try { url = new URL(original); } catch { response.writeHead(403).end(); return; }
   if (url.protocol !== 'https:' || !['bonifacio.work', 'www.bonifacio.work'].includes(url.host)
     || url.username || url.password || /%(?:2f|5c|2e|00)/i.test(url.pathname) || url.pathname.includes('\\')) {
     response.writeHead(403).end(); return;
   }
-  const dynamic = readCatalog().entries.find(({ href }) => href.startsWith('/')
+  // Match the raw edge path too. URL normalization must never turn another
+  // service's request into a public landing request.
+  const read = ['GET', 'HEAD'].includes(request.headers['x-original-method'])
+    && original.split('?', 1)[0] === url.origin + url.pathname && !url.hash;
+  const portfolio = read && (url.pathname === '/' || url.pathname === '/index.html');
+  const anonymous = () => response.writeHead(200, { 'Cache-Control': 'no-store' }).end();
+  if (read && publicAssets?.has(url.pathname)) return anonymous();
+  if (portfolio && !request.headers.cookie) return anonymous();
+
+  const dynamic = !portfolio && readCatalog().entries.find(({ href }) => href.startsWith('/')
     && (url.pathname === href.slice(0, -1) || url.pathname.startsWith(href)));
   const headers = {
     'X-Original-URL': dynamic ? `${url.origin}/sso/user/` : url.href,
@@ -32,6 +42,8 @@ export async function catalogAuthorize(request, response, { store, identity, fet
     response.writeHead(503, { 'Cache-Control': 'no-store' }).end();
     return;
   }
+  // A stale session still sees the public portfolio, with no forwarded identity.
+  if (portfolio && upstream.status === 401) return anonymous();
   if (upstream.status !== 200) {
     const status = [401, 403].includes(upstream.status) ? upstream.status : 503;
     const location = `${url.origin}/sso/?rd=${encodeURIComponent(url.href)}`;

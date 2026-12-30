@@ -1,6 +1,6 @@
 /* 00 — INTRO / HERO section. Full viewport. */
 import type { MouseEventHandler } from 'react'
-import { CatalogFeedback, type ApplicationCatalogState } from '../ApplicationCatalog'
+import { CatalogFeedback, loginHref, type ApplicationCatalogState } from '../ApplicationCatalog'
 import { Arrow, LiveDot } from '../atoms'
 import { SectionRail } from '../Nav'
 import { EditableLink, EditableText, useEditableValue } from '../ContentEditor'
@@ -17,7 +17,11 @@ interface ProfileProps {
 }
 
 export const Profile = ({ directory, onViewAll }: ProfileProps) => {
-  const accountNavigation = accountNavigationForRole(directory.catalog?.role) ?? SELF_SERVICE_ACCOUNT_NAVIGATION
+  const portfolio = directory.status === 'portfolio'
+  const login = portfolio || directory.status === 'signed-out'
+  const accountNavigation = login
+    ? { href: loginHref('home'), label: '로그인', ariaLabel: '로그인' }
+    : accountNavigationForRole(directory.catalog?.role) ?? SELF_SERVICE_ACCOUNT_NAVIGATION
   const monitor = directory.applications.find((app) => app.id === 'monitor')
   const monitorLabel = useEditableValue('profile.utility.monitor', 'Monitor')
 
@@ -75,13 +79,13 @@ export const Profile = ({ directory, onViewAll }: ProfileProps) => {
             <Arrow size={10} rotate={-45} />
           </EditableLink>}
           <EditableLink
-            className="monitor-link"
+            className={login ? 'monitor-link login-link' : 'monitor-link'}
             href={accountNavigation.href}
             aria-label={accountNavigation.ariaLabel}
             data-central-account-link
           >
             {accountNavigation.label}{' '}
-            <Arrow size={10} rotate={-45} />
+            <Arrow size={login ? 14 : 10} rotate={login ? 0 : -45} />
           </EditableLink>
         </div>
       </div>
@@ -97,9 +101,10 @@ export const Profile = ({ directory, onViewAll }: ProfileProps) => {
         }}
       >
         <h1 id="portal-title">
-          <EditableText contentKey="profile.portalTitle" label="포털 제목" defaultValue="Bonifacio 서비스 포털" />
+          {portfolio ? '최경수의 포트폴리오' :
+            <EditableText contentKey="profile.portalTitle" label="포털 제목" defaultValue="Bonifacio 서비스 포털" />}
         </h1>
-        <ServiceShortcuts directory={directory} onViewAll={onViewAll} />
+        {!portfolio && <ServiceShortcuts directory={directory} onViewAll={onViewAll} />}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           <div>
             <div
@@ -223,7 +228,7 @@ export const Profile = ({ directory, onViewAll }: ProfileProps) => {
                 <EditableText
                   contentKey="profile.cta.works"
                   label="서비스 목록 버튼"
-                  defaultValue="서비스 목록 보기"
+                  defaultValue={portfolio ? '프로젝트 보기' : '서비스 목록 보기'}
                   as="span"
                 />{' '}
                 <Arrow />

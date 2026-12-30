@@ -2,17 +2,21 @@
 
 Portfolio landing page and the deployment contract for the shared `bonifacio.work` SSO edge.
 
+## Public portfolio
+
+Visitors can open [the portfolio](https://bonifacio.work/) or `/index.html` without signing in. The page shows selected project summaries, public blog posts and contact links. **로그인** opens central sign-in and returns to the site root. Opening a project still requires the corresponding access grant. The public view never requests a personal catalog or editor access.
+
 ## Single sign-on
 
-The production login portal is served at `https://bonifacio.work/sso/`. Authelia keeps the shared browser session and host Nginx protects each portfolio route with `auth_request`. Applications with their own user model exchange the trusted `Remote-*` identity for their existing local session or token format; static applications rely on the edge gate alone.
+The production login portal is served at `https://bonifacio.work/sso/`. Authelia keeps the shared browser session. Host Nginx uses `auth_request` to consult the private catalog broker for the landing page and protected routes. Applications with their own user model exchange the trusted `Remote-*` identity for their existing local session or token format; static applications rely on the edge gate alone.
 
-Every signed-in account has a deliberately small self-service page at `https://bonifacio.work/sso/user/`. It shows only that account's own identity, permitted-service links, and password-change form after current-password verification; it never exposes the subscriber list, account issuance, role or application-grant controls, activation controls, or another user's data. The landing-page utility link is therefore labelled `내 정보`, not SSO Admin.
+Every signed-in account has a deliberately small self-service page at `https://bonifacio.work/sso/user/`. It shows only that account's own identity, permitted-service links, and password-change form after current-password verification; it never exposes the subscriber list, account issuance, role or application-grant controls, activation controls, or another user's data. On the signed-in portal, users and administrators see `내 정보`. Chief administrators see `SSO ADMIN`.
 
 Central account management is a separate surface at `https://bonifacio.work/sso/admin/`, available only to `admin` and `chief-admin`. The canonical role hierarchy is `user < admin < chief-admin`; `developer` has been removed. A `chief-admin` reaches every protected application, while `user` and `admin` accounts reach only the applications explicitly checked in the administration console. That console supports per-user app grants, account issuance, one-time temporary password resets, role changes, and activation controls, but deliberately has no signed-in-user password panel: administrators change their own passwords through `/sso/user/` like everyone else. An `admin` can issue a new temporary password for an ordinary user. Only another `chief-admin` can do so for a privileged account. The service generates the 24-character value and displays it once. A user choosing their own new password needs 14–128 characters including a lowercase letter, a digit and a symbol. Public self-registration and email-based recovery remain closed while outbound email and identity recovery are unavailable. The account service is the sole writer of the file-backed directory, avoiding lost updates between independent processes.
 
 The repository contains only the non-secret SSO configuration. Create the real operator files and dedicated user database directory outside Git as described in [`ops/sso/README.md`](ops/sso/README.md). Do not run `docker compose down -v`: the Authelia SQLite and Redis volumes are persistent authentication state.
 
-The edge protects the landing page plus React, Vue, Dukkeobi, DDIT FinalProject, Monitor, Pilgrimage, Multtara, FeelMyRythm, and Garak. Pilgrimage keeps only its documented health, asset, and UUID share routes public. Deployment checks call loopback origins so a login redirect can never be mistaken for application health.
+The edge protects React, Vue, Dukkeobi, DDIT FinalProject, Monitor, Pilgrimage, Multtara, FeelMyRythm, and Garak. Pilgrimage keeps only its documented health, asset, and UUID share routes public. Deployment checks call loopback origins so a login redirect can never be mistaken for application health.
 
 Blog is a separate public read-only application at `/blog/`. Its versioned host route is [`ops/sso/nginx/blog-public.conf`](ops/sso/nginx/blog-public.conf): the edge proxies only to loopback port `5176`, removes identity and credential headers, and rebuilds forwarded headers instead of trusting client input. Blog has no local account or login system.
 
@@ -35,9 +39,10 @@ the resolved values as defaults and validates them again at its entrypoint, so
 the existing production Compose deployment does not need a new secret or host
 setting.
 
-The landing page is static: `local` means that the dev-branch Vite server can
-be opened directly, while `sso` keeps the production authorization decision at
-the Nginx/Authelia edge. It does not add a client-side SSO bypass.
+The Vite development server opens the public portfolio directly. In production,
+Nginx and the SSO broker select anonymous or authenticated access. The landing
+origin serves the appropriate HTML variant. The account service independently
+validates every protected API request.
 
 Build the landing page with:
 

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { normalizeEntry, readCatalog, saveCatalogEntry } from './catalog.mjs';
 import { catalogAuthorize } from './catalog-auth.mjs';
+import { publicLandingAssets } from './landing-assets.mjs';
 import { UserStore, serializeUserDatabase, groupsForAssignment, normalizeGroups, assignmentFromWireGroups } from './lib.mjs';
 import { createHandler, identity } from './server.mjs';
 
@@ -138,6 +139,53 @@ test('catalog persists applications, enforces cks ownership, and authorizes actu
       assert.equal(session.applications.find(({ id }) => id === 'sample').href, '/different-url/');
       assert.equal(session.applications.find(({ id }) => id === 'react').href, '/react/');
       assert.ok(!session.applications.some(({ id }) => id === 'external'));
+    });
+    await t.test('public portfolio reads omit identity and leave account and product authorization in place', async () => {
+      const script = '/assets/index-abcd1234.js';
+      const styles = '/assets/index-Az12_34-.css';
+      const publicAssets = publicLandingAssets({
+        '/index.html': {}, [script]: {}, [styles]: {}, [script + '.map']: {}, '/assets/private.json': {},
+      });
+      async function check(path, method = 'GET', cookie, status = 401) {
+        const headers = {
+          'x-original-url': 'https://bonifacio.work' + path, 'x-original-method': method, cookie,
+          'remote-user': 'ignored', 'remote-groups': 'ignored',
+        };
+        const result = {
+          calls: 0,
+          writeHead(code, values) { this.code = code; this.headers = values; return this; },
+          end() {},
+        };
+        await catalogAuthorize({ headers }, result, {
+          store, identity, publicAssets,
+          fetchAuth: async () => {
+            result.calls++;
+            return new Response(null, { status, headers: headersFor('member') });
+          },
+        });
+        return result;
+      }
+      for (const method of ['GET', 'HEAD']) {
+        for (const path of ['/', '/?from=cv', '/index.html', script + '?v=1', styles]) {
+          const guest = await check(path, method);
+          assert.equal(guest.code, 200, path);
+          assert.equal(guest.calls, 0);
+          assert.deepEqual(guest.headers, { 'Cache-Control': 'no-store' });
+          const stale = await check(path, method, 'expired');
+          assert.equal(stale.code, 200);
+          assert.deepEqual(stale.headers, guest.headers);
+        }
+      }
+      const member = await check('/', 'GET', 'session', 200);
+      assert.equal(member.headers['remote-user'], 'member');
+      assert.equal(member.headers['remote-groups'], 'user,portfolio-v2,access-react,access-pongdang');
+      assert.equal((await check('/index.html', 'GET', 'session', 403)).code, 403);
+      assert.equal((await check('/', 'GET', 'session', 500)).code, 503);
+      for (const path of ['/sso/user/', '/sso/admin/', '/sso/user/api/applications', '/api/', '/react/', '/pongdang/',
+        '/assets/private.json', script + '.map', '/assets/other-abcd1234.js', '/other/../index.html', '/index.html/']) {
+        assert.equal((await check(path)).code, 401, path);
+      }
+      for (const path of ['/', '/index.html', script]) assert.equal((await check(path, 'POST')).code, 401);
     });
     await t.test('authorization checks active database grants and projects old product headers', async () => {
       async function authorize(name, url, status = 200, groups) {

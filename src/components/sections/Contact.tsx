@@ -31,7 +31,7 @@ const externalHref = (value: string, fallbackHost?: string) => {
   }
 }
 
-export const Contact = () => {
+export const Contact = ({ portfolio }: { portfolio: boolean }) => {
   const editMode = useContentEditMode()
   const email = useEditableValue('contact.email', 'cks@bonifacio.work')
   const githubHref = useEditableValue('contact.links.github.href', 'https://github.com/facio313')
@@ -216,7 +216,7 @@ export const Contact = () => {
               borderTop: '1px solid rgba(255,255,255,0.15)',
             }}
           >
-            {links.map((row) => (
+            {links.filter((row) => !portfolio || row.href !== '#').map((row) => (
               <li key={row.id}>
                 <EditableLink
                   href={row.href}

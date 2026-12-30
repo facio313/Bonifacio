@@ -65,7 +65,7 @@ const statusBadge = (s: AppStatus) => {
 const tagContentKey = (cardId: string, tag: string) =>
   `works.app.${cardId}.tags.${encodeURIComponent(tag.toLowerCase())}`
 
-const ProjectCard = memo(function ProjectCard({ card, accent }: { card: WorkCard; accent: string }) {
+const ProjectCard = memo(function ProjectCard({ card, accent, portfolio }: { card: WorkCard; accent: string; portfolio: boolean }) {
   const [hover, setHover] = useState(false)
   const ref = useReveal()
   const editMode = useContentEditMode()
@@ -76,7 +76,7 @@ const ProjectCard = memo(function ProjectCard({ card, accent }: { card: WorkCard
   const titleKey = `works.app.${card.id}.title`
   const descriptionKey = `works.app.${card.id}.description`
   const editedTitle = useEditableValue(titleKey, card.name)
-  const actionLabel = card.external ? '새 탭에서 열기' : '열기'
+  const actionLabel = card.external ? '새 탭에서 열기' : portfolio ? '로그인 후 열기' : '열기'
   const minH = isHero ? 640 : 400
 
   const cardStyle = {
@@ -393,6 +393,8 @@ export interface WorksHandle {
 
 export const Works = ({ directory, ref }: { directory: ApplicationCatalogState; ref: Ref<WorksHandle> }) => {
   const { applications, catalog, setCatalog, status } = directory
+  const portfolio = status === 'portfolio'
+  const item = portfolio ? '프로젝트' : '서비스'
   const cards = useMemo(() => buildCards(applications), [applications])
   const [query, setQuery] = useState('')
   const [limit, setLimit] = useState(cardsPerPage)
@@ -458,7 +460,7 @@ export const Works = ({ directory, ref }: { directory: ApplicationCatalogState; 
 
   return (
     <section id="works" aria-labelledby="works-title" className="section section-tall" data-screen-label="02 Works">
-      <SectionRail num="02" label="서비스 목록" />
+      <SectionRail num="02" label={portfolio ? '프로젝트' : '서비스 목록'} />
 
       <BigNumber
         titleId="works-title"
@@ -467,7 +469,7 @@ export const Works = ({ directory, ref }: { directory: ApplicationCatalogState; 
           <EditableText
             contentKey="works.kicker"
             label="서비스 목록 상단 문구"
-            defaultValue="Service directory"
+            defaultValue={portfolio ? 'Selected works' : 'Service directory'}
           />
         }
         label={
@@ -475,7 +477,7 @@ export const Works = ({ directory, ref }: { directory: ApplicationCatalogState; 
             <EditableText
               contentKey="works.heading"
               label="서비스 목록 제목"
-              defaultValue="전체 서비스"
+              defaultValue={portfolio ? '프로젝트' : '전체 서비스'}
             />
             <span style={{ color: 'var(--accent)' }}>.</span>
           </>
@@ -509,13 +511,15 @@ export const Works = ({ directory, ref }: { directory: ApplicationCatalogState; 
             <EditableText
               contentKey="works.introduction"
               label="서비스 목록 안내"
-              defaultValue="이 계정에 배정된 서비스와 외부 링크를 검색하세요. 외부 링크는 새 탭에서 열립니다."
+              defaultValue={portfolio
+                ? '프로젝트 이름이나 기술로 검색해 보세요. 실제 서비스는 이용 권한이 있는 계정으로 로그인하면 열 수 있습니다.'
+                : '이 계정에 배정된 서비스와 외부 링크를 검색하세요. 외부 링크는 새 탭에서 열립니다.'}
               multiline
             />
           </p>
         </Reveal>
 
-        <Reveal delay={120}>
+        {!portfolio && <Reveal delay={120}>
           <div
             style={{
               fontFamily: 'var(--font-mono)',
@@ -536,16 +540,16 @@ export const Works = ({ directory, ref }: { directory: ApplicationCatalogState; 
               <EditableText contentKey="works.period" label="목록 범위 표시" defaultValue="내부 서비스 · 외부 링크" />
             </span>
           </div>
-        </Reveal>
+        </Reveal>}
       </div>
 
       {/* Grid */}
       <div className="works-tools">
         {cards.length > 0 && <div role="search" className="works-search">
-          <label htmlFor="service-search">서비스 검색</label>
+          <label htmlFor="service-search">{item} 검색</label>
           <div className="works-search-input">
             <input id="service-search" ref={searchRef} type="search" value={registered ? '' : query}
-              placeholder="서비스 이름, 설명, 기술" onChange={(event) => search(event.target.value)}
+              placeholder={`${item} 이름, 설명, 기술`} onChange={(event) => search(event.target.value)}
               aria-controls="service-results" />
             {!registered && query && <button type="button" onClick={clearSearch} aria-label="검색어 지우기">지우기</button>}
           </div>
@@ -566,7 +570,7 @@ export const Works = ({ directory, ref }: { directory: ApplicationCatalogState; 
         {!matches.length ? '검색 결과가 없습니다. 다른 검색어를 입력해 주세요.' : (
           <>
             {limit > cardsPerPage && added > 0 && `${added}개 추가. `}
-            {keywords.length ? '검색 결과' : '전체 서비스'} {matches.length}개 중 {visible.length}개 표시
+            {keywords.length ? '검색 결과' : `전체 ${item}`} {matches.length}개 중 {visible.length}개 표시
           </>
         )}
       </p>}
@@ -583,12 +587,12 @@ export const Works = ({ directory, ref }: { directory: ApplicationCatalogState; 
         }}
       >
         {visible.map((card) => (
-          <ProjectCard key={card.id} card={card} accent={ACCENT} />
+          <ProjectCard key={card.id} card={card} accent={ACCENT} portfolio={portfolio} />
         ))}
       </div>
       {!registered && matches.length > limit && <button className="works-more" type="button"
         aria-controls="service-results" onClick={showMore}>
-        서비스 {Math.min(cardsPerPage, matches.length - limit)}개 더 보기
+        {item} {Math.min(cardsPerPage, matches.length - limit)}개 더 보기
       </button>}
     </section>
   )

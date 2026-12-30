@@ -14,11 +14,13 @@ interface Catalog {
   canManage: boolean
   redirect?: string | null
 }
-type Status = 'loading' | 'local' | 'ready' | 'error' | 'signed-out' | 'forbidden'
+type Status = 'portfolio' | 'loading' | 'local' | 'ready' | 'error' | 'signed-out' | 'forbidden'
 
+// Public project summaries are curated independently from account grants.
+const projectIds = new Set(['pilgrimage', 'feelmyrythm', 'garak', 'vue', 'dukkeobi', 'ddit-finalproject', 'react'])
 const endpoint = '/sso/user/api/applications'
-const loginHref = () => {
-  const target = window.location.pathname === '/index.html' ? '/index.html#works' : '/#works'
+export const loginHref = (destination: 'home' | 'works' = 'works') => {
+  const target = destination === 'home' ? '/' : window.location.pathname === '/index.html' ? '/index.html#works' : '/#works'
   return '/sso/?' + new URLSearchParams({ rd: new URL(target, window.location.origin).href })
 }
 const invalidResponse = '서비스 목록 응답을 확인할 수 없습니다.'
@@ -96,11 +98,14 @@ function visibleApplications(defaultApps: App[], catalog: Catalog): App[] {
 }
 
 export function useApplicationCatalog(defaultApps: App[]) {
+  // Only the signed-in HTML opts into account requests. The API authorizes every read.
+  const portfolio = document.documentElement.dataset.view !== 'portal'
   const [catalog, setCatalog] = useState<Catalog | null>(null)
-  const [status, setStatus] = useState<Status>('loading')
+  const [status, setStatus] = useState<Status>(portfolio ? 'portfolio' : 'loading')
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
+    if (portfolio) return
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort('timeout'), 15000)
     const hide = (event: PageTransitionEvent) => {
@@ -138,8 +143,9 @@ export function useApplicationCatalog(defaultApps: App[]) {
       window.removeEventListener('pageshow', restore)
       controller.abort()
     }
-  }, [attempt])
+  }, [attempt, portfolio])
   const applications = useMemo(() => {
+    if (status === 'portfolio') return defaultApps.filter((app) => projectIds.has(app.id))
     if (status === 'local') return defaultApps
     return catalog ? visibleApplications(defaultApps, catalog) : []
   }, [defaultApps, catalog, status])

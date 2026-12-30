@@ -1,10 +1,10 @@
-import { readFile, open } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { manifestName, representationDirectory } from './landing-assets.mjs';
+import { portalName, readLandingManifest, representationDirectory } from './landing-assets.mjs';
 import { landingRedirect } from './landing-redirect.mjs';
 
 const types = {
@@ -50,7 +50,7 @@ function selectEncoding(header, entry) {
 }
 
 export async function createLandingServer(root) {
-  const manifest = JSON.parse(await readFile(join(root, representationDirectory, manifestName), 'utf8'));
+  const manifest = await readLandingManifest(root);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -84,8 +84,10 @@ export async function createLandingServer(root) {
       }
       return;
     }
-    const entry = manifest[name];
-    response.setHeader('Vary', 'Accept-Encoding');
+    const isIndex = name === '/index.html';
+    const portal = isIndex && request.headers['remote-user'] && request.headers['remote-groups'];
+    const entry = portal ? manifest[name].portal : manifest[name];
+    response.setHeader('Vary', isIndex ? 'Accept-Encoding, Cookie' : 'Accept-Encoding');
     const encoding = selectEncoding(request.headers['accept-encoding'], entry);
     if (!encoding) {
       response.writeHead(406).end();
@@ -108,7 +110,10 @@ export async function createLandingServer(root) {
       return;
     }
 
-    const path = encoding === 'identity' ? join(root, name) : join(root, representationDirectory, name + '.' + encoding);
+    const fileName = portal ? portalName : name;
+    const path = encoding === 'identity'
+      ? join(root, portal ? representationDirectory : '', fileName)
+      : join(root, representationDirectory, fileName + '.' + encoding);
     try {
       // Open before sending 200 so a broken image doesn't return a partial success.
       const file = await open(path);

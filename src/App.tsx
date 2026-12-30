@@ -11,6 +11,7 @@ import { apps } from './apps.config'
 
 export default function App() {
   const directory = useApplicationCatalog(apps)
+  const portfolio = directory.status === 'portfolio'
   const role = directory.catalog?.role
   const editorEligible = role === 'admin' || role === 'chief-admin'
   const works = useRef<WorksHandle>(null)
@@ -21,15 +22,15 @@ export default function App() {
 
   return (
     <ContentEditorProvider eligible={editorEligible}>
-      <a className="skip-to-services" href="#works" tabIndex={0}>서비스 목록으로 바로가기</a>
+      <a className="skip-to-services" href="#works" tabIndex={0}>{portfolio ? '프로젝트로' : '서비스 목록으로'} 바로가기</a>
       <ContentEditorToolbar />
-      <DotNav />
+      <DotNav portfolio={portfolio} />
       <main>
         <Profile directory={directory} onViewAll={showAll} />
         <About />
         <Works directory={directory} ref={works} />
         <Blog />
-        <Contact />
+        <Contact portfolio={portfolio} />
       </main>
     </ContentEditorProvider>
   )

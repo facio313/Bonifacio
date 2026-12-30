@@ -53,7 +53,7 @@ function useInitialSection() {
   }, [])
 }
 
-export const DotNav = () => {
+export const DotNav = ({ portfolio }: { portfolio: boolean }) => {
   const [active, setActive] = useState('intro')
   useInitialSection()
 
@@ -92,8 +92,8 @@ export const DotNav = () => {
           key={s.id}
           href={`#${s.id}`}
           tabIndex={0}
-          aria-label={s.label}
-          data-label={s.label}
+          aria-label={portfolio && s.id === 'works' ? '프로젝트' : s.label}
+          data-label={portfolio && s.id === 'works' ? '프로젝트' : s.label}
           className={active === s.id ? 'active' : ''}
           aria-current={active === s.id ? 'true' : undefined}
         />
