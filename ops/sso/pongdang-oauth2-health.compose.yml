@@ -1,0 +1,15 @@
+services:
+  oauth2:
+    volumes:
+      - type: bind
+        source: ./oauth2-ready
+        target: /oauth2-ready
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "/oauth2-ready"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+      start_period: 10s
