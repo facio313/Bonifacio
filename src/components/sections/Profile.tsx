@@ -66,7 +66,7 @@ export const Profile = ({ directory, onViewAll }: ProfileProps) => {
             <EditableText
               contentKey="profile.status"
               label="업무 가능 상태"
-              defaultValue="Available for work · 2026"
+              defaultValue="Available for work"
               as="span"
             />
           </span>
@@ -123,7 +123,7 @@ export const Profile = ({ directory, onViewAll }: ProfileProps) => {
               <EditableText
                 contentKey="profile.role"
                 label="이름과 역할"
-                defaultValue="Choi Kyungsoo · Web Developer"
+                defaultValue="Choi Kyungsoo · Full-Stack Developer"
                 as="span"
               />
             </div>
@@ -145,7 +145,7 @@ export const Profile = ({ directory, onViewAll }: ProfileProps) => {
               <EditableText
                 contentKey="profile.hero.line1"
                 label="메인 문구 첫째 줄"
-                defaultValue="대용량 트래픽을 견디고"
+                defaultValue="도로명주소 관리부터"
                 as="span"
                 render={(value) => (
                   <>
@@ -157,14 +157,11 @@ export const Profile = ({ directory, onViewAll }: ProfileProps) => {
               <EditableText
                 contentKey="profile.hero.line2"
                 label="메인 문구 둘째 줄"
-                defaultValue="AI가 흐르는 화면을 만듭니다"
+                defaultValue="사업 후보지 분석까지"
                 as="span"
                 render={(value) => (
                   <>
-                    {value.startsWith('AI') ? (
-                      <><span style={{ color: 'var(--accent)' }}>AI</span>{value.slice(2)}</>
-                    ) : value}
-                    <span style={{ color: 'var(--accent)' }}>.</span>
+                    {value}<span style={{ color: 'var(--accent)' }}>.</span>
                   </>
                 )}
               />

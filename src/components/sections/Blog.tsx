@@ -192,7 +192,7 @@ export const Blog = () => {
           <EditableText
             contentKey="blog.intro"
             label="블로그 소개 문단"
-            defaultValue="개발과 AI, 오래 운영되는 시스템 사이에서 건진 생각을 짧게 기록합니다. 공개된 글은 블로그에서 바로 확인할 수 있습니다."
+            defaultValue="개발하다 궁금했던 점을 찾아보고, 새로 배운 내용을 프로젝트에 적용한 과정을 기록합니다."
             as="p"
             multiline
           />

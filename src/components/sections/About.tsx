@@ -5,33 +5,33 @@ import { SectionRail, BigNumber } from '../Nav'
 
 const careerData = [
   {
-    id: 'senior-web-developer',
-    year: '2023 — Now',
-    role: 'Senior Web Developer',
-    company: '차세대 금융 시스템 개발',
-    desc: '은행 코어 시스템 차세대 프로젝트. 대용량 트랜잭션 처리 모듈 설계와 마이크로서비스 전환을 담당.',
+    id: 'lh-spatial',
+    year: '2025.03 — 2026.07',
+    project: 'LH 통합공간정보시스템',
+    role: '유지보수 · 후보지 분석 고도화',
+    desc: 'PostgreSQL과 PostGIS로 공간 데이터를 관리하고 OpenLayers로 지도에 표시했습니다. 2025년 9월부터는 동료 두 명과 새 후보지 분석 모델을 기존 시스템에 옮기고, 현업 담당자의 의견을 반영해 가중치와 필터 조건을 조정했습니다.',
   },
   {
-    id: 'web-developer',
-    year: '2020 — 2023',
-    role: 'Web Developer',
-    company: '대용량 데이터 플랫폼',
-    desc: '하루 수억 건 이벤트를 처리하는 데이터 파이프라인과 백오피스 운영 도구 개발·유지보수.',
+    id: 'digital-address',
+    year: '2024.11 — 2025.03',
+    project: '디지털 주소정보 플랫폼',
+    role: '신규 구축 · 서비스 기획 및 풀스택 개발',
+    desc: '주소정보시설 관리 기능을 기획하고 검수했습니다. Java 17과 Spring Boot, Vue.js 3로 문자 메시지를 한곳에서 관리하는 기능을 개발했습니다.',
   },
   {
-    id: 'junior-developer',
-    year: '2018 — 2020',
-    role: 'Junior Developer',
-    company: 'SI · 고도화 프로젝트',
-    desc: '레거시 시스템 분석과 점진적 리팩토링, 신규 기능 고도화. 안정성과 호환성을 우선한 작업.',
+    id: 'address-management',
+    year: '2023.05 — 2025.03',
+    project: '주소정보관리시스템',
+    role: '유지보수 · 고객 응대 및 데이터 관리',
+    desc: '전국 도로명주소 데이터를 관리했습니다. 월간 통계 집계와 보고서 작성을 자동화해 세 명이 이틀 동안 하던 작업을 30분으로 줄였습니다.',
   },
 ]
 
 const skills = [
-  { id: 'languages', group: 'Languages', items: ['Java', 'TypeScript', 'Python', 'SQL'] },
-  { id: 'frameworks', group: 'Frameworks', items: ['Spring Boot', 'React', 'Next.js', 'Node.js'] },
-  { id: 'data', group: 'Data', items: ['Kafka', 'Redis', 'PostgreSQL', 'ClickHouse'] },
-  { id: 'interests', group: 'Interests', items: ['LLM / RAG', 'Agent UX', 'Observability', 'Design systems'] },
+  { id: 'backend', group: 'Backend', items: ['Java 8 / 17', 'Spring Framework', 'Spring Boot', 'JSP'] },
+  { id: 'frontend', group: 'Frontend', items: ['Vue.js 3', 'React', 'TypeScript', 'OpenLayers'] },
+  { id: 'data', group: 'Data', items: ['SQL', 'Oracle Database', 'PostgreSQL', 'PostGIS'] },
+  { id: 'tools', group: 'Tools', items: ['Git', 'GitLab', 'Jenkins', 'Red Hat Linux'] },
 ]
 
 const contentId = (value: string) => encodeURIComponent(value.toLowerCase())
@@ -57,7 +57,7 @@ export const About = () => {
             <EditableText
               contentKey="about.heading"
               label="About 제목"
-              defaultValue="지금까지의 궤적"
+              defaultValue="일하는 방식과 경력"
               as="span"
             />
             <span style={{ color: 'var(--accent)' }}>.</span>
@@ -85,7 +85,7 @@ export const About = () => {
               <EditableText
                 contentKey="about.statement.label"
                 label="소개문 라벨"
-                defaultValue="Statement"
+                defaultValue="How I work"
                 as="span"
               />
             </div>
@@ -105,27 +105,15 @@ export const About = () => {
               <EditableText
                 contentKey="about.statement.primary"
                 label="소개문 첫 문단"
-                defaultValue="은행·커머스 도메인에서 차세대 시스템 구축과 대용량 트래픽 처리, 오랜 기간 운영되는 서비스의 유지보수·고도화를 함께 해왔습니다."
+                defaultValue="기능을 요청받으면 담당자가 어떤 정보를 보고 무엇을 결정하는지 먼저 묻습니다."
                 as="span"
                 multiline
-                render={(value) => {
-                  const emphasis = '대용량 트래픽 처리'
-                  const emphasisIndex = value.indexOf(emphasis)
-                  if (emphasisIndex < 0) return value
-                  return (
-                    <>
-                      {value.slice(0, emphasisIndex)}
-                      <span style={{ color: 'var(--accent)' }}>{emphasis}</span>
-                      {value.slice(emphasisIndex + emphasis.length)}
-                    </>
-                  )
-                }}
               />
             </p>
             <EditableText
               contentKey="about.statement.secondary"
               label="소개문 두 번째 문단"
-              defaultValue="최근에는 AI를 제품에 자연스럽게 들이는 작업 — 에이전트 UX, RAG, 코드베이스 위에서 동작하는 도구들 — 에 관심을 두고 있습니다."
+              defaultValue={'심리학을 전공하고 상담과 강의를 하면서 상대의 이야기를 듣고 요점을 짚는 법을 배웠습니다. 개발할 때도 담당자가 설명한 업무를 순서대로 정리하고, 동료들과 어떤 데이터를 어느 화면에 보여 줄지 정합니다.\n\n오류의 원인을 찾거나 코드를 검토할 때는 생성형 AI에 문제 상황과 예상 동작을 설명합니다. AI가 제안한 방법은 기존 코드와 실제 실행 결과를 대조해 검증합니다.'}
               as="p"
               multiline
               style={{
@@ -158,7 +146,7 @@ export const About = () => {
               <EditableText
                 contentKey="about.career.label"
                 label="경력 타임라인 라벨"
-                defaultValue="Career · 2018 — Now"
+                defaultValue="포스웨이브 · 책임연구원"
                 as="span"
               />
             </div>
@@ -205,9 +193,9 @@ export const About = () => {
                       }}
                     >
                       <EditableText
-                        contentKey={`about.career.${row.id}.role`}
-                        label={`경력 ${i + 1} 직무`}
-                        defaultValue={row.role}
+                        contentKey={`about.career.${row.id}.project`}
+                        label={`경력 ${i + 1} 프로젝트`}
+                        defaultValue={row.project}
                         as="span"
                       />
                     </div>
@@ -221,9 +209,9 @@ export const About = () => {
                       }}
                     >
                       <EditableText
-                        contentKey={`about.career.${row.id}.company`}
-                        label={`경력 ${i + 1} 프로젝트`}
-                        defaultValue={row.company}
+                        contentKey={`about.career.${row.id}.role`}
+                        label={`경력 ${i + 1} 직무`}
+                        defaultValue={row.role}
                         as="span"
                       />
                     </div>
